@@ -1,6 +1,7 @@
-## v2.25.1-pre.3 (prerelease)
+## v2.25.1-pre.4 (prerelease)
 
-Changes since v2.25.1-pre.2:
+Changes since v2.25.1-pre.3:
 
-- Bump YamlDotNet from 18.1.0 to 18.1.1 (dependabot[bot])
+- Bump System.CommandLine from 3.0.0 to 3.0.1 (dependabot[bot])
+- Bump the microsoft group with 4 updates (dependabot[bot])
 
