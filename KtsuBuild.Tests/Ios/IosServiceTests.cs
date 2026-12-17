@@ -621,6 +621,32 @@ public class IosServiceTests
 		Assert.AreEqual(Path.GetFullPath(ipa), Path.GetFullPath(produced));
 	}
 
+	[TestMethod]
+	public async Task PackageAsync_DryRunRelativeProject_ReportsHeadAndFrameworkFromWorkspace()
+	{
+		string head = CreateHeadUnderSrc();
+		Assert.AreNotEqual(Path.GetFullPath(_tempDir), Path.GetFullPath(Directory.GetCurrentDirectory()));
+		RecordingBuildLogger logger = new();
+		IosService service = new(_dotNetService, _processRunner, logger);
+
+		IosPackageResult result = await service.PackageAsync(new IosPackageOptions
+		{
+			WorkingDirectory = _tempDir,
+			Project = RelativeHead,
+			ShortVersion = "1.0.0",
+			SigningAvailable = true,
+			DryRun = true,
+		}, TestContext.CancellationToken).ConfigureAwait(false);
+
+		Assert.IsTrue(result.Success);
+		Assert.IsTrue(result.Skipped);
+		await AssertNoProcessStartedAsync().ConfigureAwait(false);
+		string packageLine = logger.Infos.Single(m => m.Contains("Would package", StringComparison.Ordinal));
+		Assert.Contains(Path.GetFullPath(head), packageLine);
+		Assert.Contains("net10.0-ios", packageLine);
+		Assert.DoesNotContain("no iOS target framework found", packageLine);
+	}
+
 	// ArchiveAsync — command-string construction
 
 	private static IosArchiveOptions ArchiveOpts(string workingDirectory, string head, string? framework, string codesignKey = "key", string provisionName = "profile") => new()
