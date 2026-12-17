@@ -247,6 +247,53 @@ public class ProjectDetectorTests
 	}
 
 	[TestMethod]
+	public void Detect_LibraryBesideItsConsoleApp_ReadsInstallerPropertiesFromTheApp()
+	{
+		// The library is the primary project, but the installer ships the ConsoleApp (#302)
+		string root = Path.Combine(_tempDir, "Widget");
+		Directory.CreateDirectory(Path.Combine(root, "Widget"));
+		Directory.CreateDirectory(Path.Combine(root, "Widget.ConsoleApp"));
+		File.WriteAllText(Path.Combine(root, "Widget", "Widget.csproj"), """
+			<Project Sdk="ktsu.Sdk">
+			</Project>
+			""");
+		File.WriteAllText(Path.Combine(root, "Widget.ConsoleApp", "Widget.ConsoleApp.csproj"), """
+			<Project Sdk="ktsu.Sdk.ConsoleApp">
+				<PropertyGroup>
+					<WinGetCommandAlias>widget</WinGetCommandAlias>
+					<WinGetPackageExecutable>widget.exe</WinGetPackageExecutable>
+				</PropertyGroup>
+			</Project>
+			""");
+
+		ProjectInfo result = ProjectDetector.Detect(root, "Widget");
+
+		Assert.AreEqual("widget", result.CommandAlias);
+		Assert.AreEqual("widget.exe", result.ExecutableName);
+		Assert.IsFalse(ProjectDetector.IsLibraryOnlyProject(root, result, "Widget"));
+	}
+
+	[TestMethod]
+	public void Detect_SingleAppProject_ReadsItsOwnInstallerProperties()
+	{
+		string root = Path.Combine(_tempDir, "Gadget");
+		Directory.CreateDirectory(root);
+		File.WriteAllText(Path.Combine(root, "Gadget.csproj"), """
+			<Project Sdk="ktsu.Sdk.ConsoleApp">
+				<PropertyGroup>
+					<WinGetCommandAlias>gdg</WinGetCommandAlias>
+					<WinGetPackageExecutable>gdg.exe</WinGetPackageExecutable>
+				</PropertyGroup>
+			</Project>
+			""");
+
+		ProjectInfo result = ProjectDetector.Detect(root);
+
+		Assert.AreEqual("gdg", result.CommandAlias);
+		Assert.AreEqual("gdg.exe", result.ExecutableName);
+	}
+
+	[TestMethod]
 	public void Detect_CanonicalFolder_PicksTheMainProject()
 	{
 		string root = CreateAppRepository("SomeApp");

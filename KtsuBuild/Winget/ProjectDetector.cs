@@ -384,6 +384,8 @@ public static class ProjectDetector
 			projectInfo.ExecutableName = $"{projectInfo.Name}.exe";
 		}
 
+		ApplyInstallerProjectMetadata(rootDirectory, csprojFiles, repoNames, csproj, projectInfo);
+
 		// Add C# tags
 		if (!projectInfo.Tags.Contains("dotnet"))
 		{
@@ -440,6 +442,74 @@ public static class ProjectDetector
 		}
 
 		return candidates[0];
+	}
+
+	/// <summary>
+	/// Reads <c>WinGetPackageExecutable</c> and <c>WinGetCommandAlias</c> from the repository's
+	/// executable project when that is not the project the rest of the metadata came from.
+	/// </summary>
+	/// <remarks>
+	/// <see cref="SelectPrimaryProject"/> prefers the exact <c>&lt;Repo&gt;</c> name, which in a repository
+	/// with a library beside its <c>&lt;Repo&gt;.ConsoleApp</c>, <c>.App</c> or <c>.Tool</c> is the library.
+	/// The installer describes the application, so its executable and alias come from the application,
+	/// and a property the application does not set keeps the value already detected (ktsu-dev/KtsuBuild#302).
+	/// </remarks>
+	private static void ApplyInstallerProjectMetadata(string rootDirectory, string[] csprojFiles, string[] repoNames, string primaryProject, ProjectInfo projectInfo)
+	{
+		string? installerProject = SelectInstallerProject(rootDirectory, csprojFiles, repoNames);
+		if (installerProject is null || string.Equals(installerProject, primaryProject, StringComparison.Ordinal))
+		{
+			return;
+		}
+
+		XDocument doc;
+		try
+		{
+			doc = XDocument.Parse(File.ReadAllText(installerProject));
+		}
+		catch (System.Xml.XmlException)
+		{
+			return;
+		}
+
+		string? wingetExe = doc.Descendants("WinGetPackageExecutable").FirstOrDefault()?.Value;
+		if (!string.IsNullOrWhiteSpace(wingetExe))
+		{
+			projectInfo.ExecutableName = wingetExe.Trim();
+		}
+
+		string? commandAlias = doc.Descendants("WinGetCommandAlias").FirstOrDefault()?.Value;
+		if (!string.IsNullOrWhiteSpace(commandAlias))
+		{
+			projectInfo.CommandAlias = commandAlias.Trim();
+		}
+	}
+
+	/// <summary>
+	/// Chooses the executable project the repository releases: the first <c>&lt;Repo&gt;</c> or
+	/// <c>&lt;Repo&gt;.*</c> project, in name order, that builds an executable and is not a test,
+	/// demo, example, sample or benchmark.
+	/// </summary>
+	/// <returns>The project file, or <see langword="null"/> when no such project exists.</returns>
+	private static string? SelectInstallerProject(string rootDirectory, string[] csprojFiles, string[] repoNames)
+	{
+		(string Path, string Name)[] executables = [.. csprojFiles
+			.OrderBy(static path => path, StringComparer.Ordinal)
+			.Select(static path => (Path: path, Content: File.ReadAllText(path)))
+			.Where(project => !IsTestOrDemoProject(rootDirectory, project.Path, project.Content) && IsExecutableProject(project.Content))
+			.Select(static project => (project.Path, Path.GetFileNameWithoutExtension(project.Path)))];
+
+		foreach (string repoName in repoNames)
+		{
+			string? match = executables.FirstOrDefault(project => string.Equals(project.Name, repoName, StringComparison.OrdinalIgnoreCase)).Path
+				?? executables.FirstOrDefault(project => IsMainProjectName(project.Name, repoName)).Path;
+			if (match is not null)
+			{
+				return match;
+			}
+		}
+
+		return null;
 	}
 
 	/// <summary>
