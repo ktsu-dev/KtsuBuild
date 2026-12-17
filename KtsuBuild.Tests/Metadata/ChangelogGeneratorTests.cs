@@ -269,6 +269,75 @@ public class ChangelogGeneratorTests
 	}
 
 	[TestMethod]
+	public async Task GenerateAsync_FirstStableReleasePromotedFromPrereleasesListsTheWholeHistory()
+	{
+		// Arrange: a new repository's v1.0.0-pre.1..3, then v1.0.0. The v1.0.0 entry must cover
+		// everything, not only what followed v1.0.0-pre.3 (#257).
+		static CommitInfo Commit(string subject) => new() { Hash = subject, Subject = subject, Author = "developer" };
+		SetupTaggedHistory(
+			["v1.0.0", "v1.0.0-pre.3", "v1.0.0-pre.2", "v1.0.0-pre.1"],
+			new Dictionary<string, IReadOnlyList<CommitInfo>>
+			{
+				["sha-v1.0.0-pre.1"] = [Commit("Feature 1")],
+				["sha-v1.0.0-pre.1..sha-v1.0.0-pre.2"] = [Commit("Feature 2")],
+				["sha-v1.0.0-pre.2..sha-v1.0.0-pre.3"] = [Commit("Feature 3")],
+				["sha-v1.0.0-pre.3..sha-v1.0.0"] = [Commit("Fix 4")],
+				["sha-v1.0.0"] = [Commit("Fix 4"), Commit("Feature 3"), Commit("Feature 2"), Commit("Feature 1")],
+				["sha-v1.0.0..head"] = [Commit("Fix 5")],
+			});
+
+		// Act
+		await _generator.GenerateAsync(
+			version: "1.0.1",
+			commitHash: "head",
+			workingDirectory: "/repo",
+			outputPath: _tempDir,
+			lineEnding: "\n").ConfigureAwait(false);
+
+		// Assert
+		string content = await File.ReadAllTextAsync(Path.Combine(_tempDir, "CHANGELOG.md")).ConfigureAwait(false);
+		string stable = GetSection(content, "v1.0.0");
+		Assert.IsTrue(stable.StartsWith("## v1.0.0 (major)", StringComparison.Ordinal), stable);
+		Assert.IsFalse(stable.Contains("Changes since v1.0.0-pre.3"), stable);
+		Assert.IsTrue(stable.Contains("Feature 1"), stable);
+		Assert.IsTrue(stable.Contains("Feature 3"), stable);
+		Assert.IsTrue(stable.Contains("Fix 4"), stable);
+	}
+
+	[TestMethod]
+	public async Task GenerateAsync_MinorReleasePromotedFromPrereleasesDiffsAgainstThePreviousStableRelease()
+	{
+		// Arrange: v1.2.5, then v1.3.0-pre.1..2, then v1.3.0. The v1.3.0 entry diffs against v1.2.5 (#257).
+		static CommitInfo Commit(string subject) => new() { Hash = subject, Subject = subject, Author = "developer" };
+		SetupTaggedHistory(
+			["v1.3.0", "v1.3.0-pre.2", "v1.3.0-pre.1", "v1.2.5"],
+			new Dictionary<string, IReadOnlyList<CommitInfo>>
+			{
+				["sha-v1.2.5..sha-v1.3.0-pre.1"] = [Commit("Feature A")],
+				["sha-v1.3.0-pre.1..sha-v1.3.0-pre.2"] = [Commit("Feature B")],
+				["sha-v1.3.0-pre.2..sha-v1.3.0"] = [Commit("Fix C")],
+				["sha-v1.2.5..sha-v1.3.0"] = [Commit("Fix C"), Commit("Feature B"), Commit("Feature A")],
+				["sha-v1.3.0..head"] = [Commit("Fix D")],
+			});
+
+		// Act
+		await _generator.GenerateAsync(
+			version: "1.3.1",
+			commitHash: "head",
+			workingDirectory: "/repo",
+			outputPath: _tempDir,
+			lineEnding: "\n").ConfigureAwait(false);
+
+		// Assert
+		string content = await File.ReadAllTextAsync(Path.Combine(_tempDir, "CHANGELOG.md")).ConfigureAwait(false);
+		string stable = GetSection(content, "v1.3.0");
+		Assert.IsTrue(stable.StartsWith("## v1.3.0 (minor)", StringComparison.Ordinal), stable);
+		Assert.IsTrue(stable.Contains("Changes since v1.2.5:"), stable);
+		Assert.IsTrue(stable.Contains("Feature A"), stable);
+		Assert.IsTrue(stable.Contains("Fix C"), stable);
+	}
+
+	[TestMethod]
 	public async Task GenerateAsync_LaterPrereleaseDiffsAgainstThePreviousPrerelease()
 	{
 		// Arrange
