@@ -224,9 +224,8 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 			logger.WriteInfo("[DRY RUN] A real run would skip: iOS packaging requires a macOS host.");
 		}
 
-		IReadOnlyList<string> heads = string.IsNullOrEmpty(options.Project)
-			? dotNetService.GetIosHeads(options.WorkingDirectory)
-			: [options.Project];
+		// Resolve a relative --project against the workspace, as a real run does.
+		IReadOnlyList<string> heads = ResolveHeads(options.WorkingDirectory, options.Project);
 
 		if (heads.Count == 0)
 		{
