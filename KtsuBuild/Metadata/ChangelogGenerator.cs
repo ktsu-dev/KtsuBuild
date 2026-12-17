@@ -368,6 +368,14 @@ public class ChangelogGenerator(IGitService gitService, IBuildLogger logger)
 			searchPatch = 0;
 			searchPrerelease = 0;
 		}
+		else if (prereleasePromotedToStable && toPatch == 0)
+		{
+			// X.Y.0 promoted from a prerelease has no X.Y.(-1) to diff against. Diff against the
+			// newest stable release below it, or the whole history when there is none, so the first
+			// v1.0.0 after v1.0.0-pre.N lists everything rather than only what followed the last
+			// prerelease (#257).
+			return FindNewestStableTagBelow(allTags, toMajor, toMinor) ?? InitialTag;
+		}
 		else if (toPatch > fromPatch || prereleasePromotedToStable)
 		{
 			// Patch bump, or a prerelease promoted to stable (same X.Y.Z, prerelease went
@@ -415,6 +423,34 @@ public class ChangelogGenerator(IGitService gitService, IBuildLogger logger)
 		}
 
 		return null;
+	}
+
+	/// <summary>
+	/// Returns the stable tag with the highest version below <c>major.minor.0</c>, or
+	/// <see langword="null"/> when there is none.
+	/// </summary>
+	private static string? FindNewestStableTagBelow(IReadOnlyList<string> allTags, int major, int minor)
+	{
+		string? newest = null;
+		(int Major, int Minor, int Patch) newestVersion = default;
+		foreach (string tag in allTags)
+		{
+			(int tagMajor, int tagMinor, int tagPatch, bool isPrerelease, _) = ParseVersion(tag);
+			bool isBelow = tagMajor < major || (tagMajor == major && tagMinor < minor);
+			if (isPrerelease || !isBelow)
+			{
+				continue;
+			}
+
+			(int, int, int) version = (tagMajor, tagMinor, tagPatch);
+			if (newest is null || version.CompareTo(newestVersion) > 0)
+			{
+				newest = tag;
+				newestVersion = version;
+			}
+		}
+
+		return newest;
 	}
 
 	private static string DetermineVersionType(string fromTag, string toTag)
