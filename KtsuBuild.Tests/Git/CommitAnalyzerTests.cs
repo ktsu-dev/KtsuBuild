@@ -337,6 +337,25 @@ public class CommitAnalyzerTests
 	}
 
 	[TestMethod]
+	public async Task AnalyzeAsync_MultiLinePublicProperty_IsAnApiChange()
+	{
+		// #342: the brace of a multi-line body is on the line after the name, as the org style requires.
+		string diff = """
+			diff --git a/Lib/Widget.cs b/Lib/Widget.cs
+			--- a/Lib/Widget.cs
+			+++ b/Lib/Widget.cs
+			@@ -10,0 +11,5 @@
+			+	public string? DisplayName
+			+	{
+			+		get => _name;
+			+		set => _name = value;
+			+	}
+			""";
+
+		Assert.AreEqual(VersionType.Minor, await AnalyzeDiffAsync(diff).ConfigureAwait(false));
+	}
+
+	[TestMethod]
 	[DataRow("+\tpublic VersionType? ForcedVersionType { get; set; }")]
 	[DataRow("+\tpublic async Task<MetadataUpdateResult> UpdateMetadataAsync(MetadataUpdateOptions options)")]
 	[DataRow("+\tpublic static string Describe(int value) => value.ToString();")]
@@ -356,6 +375,16 @@ public class CommitAnalyzerTests
 	[DataRow("+public delegate void Handler(object sender);")]
 	[DataRow("+\tpublic Widget(string name) { }")]
 	[DataRow("-\tpublic static string Describe(int value) => value.ToString();")]
+	[DataRow("+\tpublic string? DisplayName")]
+	[DataRow("+\tpublic string? DisplayName\r")]
+	[DataRow("+\tpublic static IReadOnlyList<string> Names ")]
+	[DataRow("+\tpublic T this[int index] => _items[index];")]
+	[DataRow("+\tpublic string this [string key]")]
+	[DataRow("+\tpublic static Money operator +(Money a, Money b) => new(a.Amount + b.Amount);")]
+	[DataRow("+\tpublic static bool operator ==(Money a, Money b) => a.Equals(b);")]
+	[DataRow("+\tpublic static Money operator checked -(Money a, Money b) => a;")]
+	[DataRow("+\tpublic static implicit operator Money(decimal amount) => new(amount);")]
+	[DataRow("+\tpublic static explicit operator decimal(Money money) => money.Amount;")]
 	public async Task AnalyzeAsync_PublicMemberShapes_AreApiChanges(string line)
 	{
 		string diff = $"""
@@ -374,6 +403,10 @@ public class CommitAnalyzerTests
 	[DataRow("+\tprivate protected void Reset() { }")]
 	[DataRow("+\t// public void Commented() { }")]
 	[DataRow("+\treturn Describe(publicValue);")]
+	[DataRow("+\tinternal string? DisplayName")]
+	[DataRow("+\tprivate T this[int index] => _items[index];")]
+	[DataRow("+\tinternal static Money operator +(Money a, Money b) => a;")]
+	[DataRow("+\t\tvar total = publicMoney + other;")]
 	public async Task AnalyzeAsync_NonPublicLines_AreNotApiChanges(string line)
 	{
 		string diff = $"""

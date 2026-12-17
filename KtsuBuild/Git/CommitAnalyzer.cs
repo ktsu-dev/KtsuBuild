@@ -137,8 +137,15 @@ public class CommitAnalyzer(IGitService gitService)
 		// Types, including records with a primary constructor and delegates
 		new($@"^[+-][ \t]*(public|protected){ModifierChain}[ \t]+(class|interface|enum|struct|record|delegate)\b", RegexOptions.Multiline, RegexDefaults.MatchTimeout),
 
-		// Methods, properties, fields, constants and events: a type, a name, then (, <, {, =, => or ;
-		new($@"^[+-][ \t]*(public|protected){ModifierChain}[ \t]+[\w.<>\[\]?,() ]+?[ \t]+@?\w+[ \t]*(\(|<|\{{|=|;)", RegexOptions.Multiline, RegexDefaults.MatchTimeout),
+		// Methods, properties, fields, constants and events: a type, a name, then (, <, {, =, => or ;,
+		// or the end of the line when the body opens on the next one
+		new($@"^[+-][ \t]*(public|protected){ModifierChain}[ \t]+[\w.<>\[\]?,() ]+?[ \t]+@?\w+[ \t]*(\(|<|\{{|=|;|\r?$)", RegexOptions.Multiline, RegexDefaults.MatchTimeout),
+
+		// Indexers: a type, then this[
+		new($@"^[+-][ \t]*(public|protected){ModifierChain}[ \t]+[\w.<>\[\]?,() ]+?[ \t]+this[ \t]*\[", RegexOptions.Multiline, RegexDefaults.MatchTimeout),
+
+		// Operators, including implicit and explicit conversion operators: operator, its symbol or type, then (
+		new($@"^[+-][ \t]*(public|protected){ModifierChain}[ \t]+[^\r\n(]*?(?<!@)\boperator\b[^\r\n(]*\(", RegexOptions.Multiline, RegexDefaults.MatchTimeout),
 
 		// Constructors: an access modifier followed directly by the type name and its parameters
 		new(@"^[+-][ \t]*(public|protected)[ \t]+\w+[ \t]*\(", RegexOptions.Multiline, RegexDefaults.MatchTimeout),
