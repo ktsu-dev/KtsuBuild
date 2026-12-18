@@ -1,6 +1,6 @@
-## v2.25.2 (patch)
+## v2.25.3 (patch)
 
-Changes since v2.25.1:
+Changes since v2.25.2:
 
-- Diff an X.Y.0 promoted from a prerelease against the previous stable release [patch] (Claude)
+- Read winget's executable and alias from the app beside a same-named library [patch] (Claude)
 
