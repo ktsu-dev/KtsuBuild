@@ -1,6 +1,6 @@
-## v2.25.3 (patch)
+## v2.25.4-pre.1 (prerelease)
 
-Changes since v2.25.2:
+Changes since v2.25.3:
 
-- Read winget's executable and alias from the app beside a same-named library [patch] (Claude)
+- Bump the ktsu group with 11 updates (dependabot[bot])
 
