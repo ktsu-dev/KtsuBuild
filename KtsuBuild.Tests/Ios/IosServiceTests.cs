@@ -882,6 +882,153 @@ public class IosServiceTests
 			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
 	}
 
+	// SignAndArchiveHeadsAsync — the signing material is torn down after archiving (#177)
+
+	private const string LoginKeychain = "/Users/me/Library/Keychains/login.keychain-db";
+
+	private List<string[]> ArrangeSecurityForTeardown()
+	{
+		List<string[]> securityCalls = [];
+		_processRunner.RunWithCallbackAsync("security", Arg.Any<IReadOnlyList<string>>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(callInfo =>
+			{
+				securityCalls.Add([.. callInfo.ArgAt<IReadOnlyList<string>>(1)]);
+				return 0;
+			});
+		_processRunner.RunAsync("security", Arg.Any<IReadOnlyList<string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+			.Returns(callInfo =>
+			{
+				string[] arguments = [.. callInfo.ArgAt<IReadOnlyList<string>>(1)];
+				securityCalls.Add(arguments);
+				string output = arguments is ["default-keychain"] ? $"    \"{LoginKeychain}\"\n" : string.Empty;
+
+				// The `security import` succeeds directly, so no openssl transcode runs.
+				return new ProcessResult { ExitCode = 0, StandardOutput = output, StandardError = string.Empty };
+			});
+		return securityCalls;
+	}
+
+	private IosService CreateServiceWithProfilesIn(string profilesDir) =>
+		new(_dotNetService, _processRunner, new MockBuildLogger()) { ProvisioningProfilesDirectory = profilesDir };
+
+	private IosPackageOptions SigningOptions() => new()
+	{
+		WorkingDirectory = _tempDir,
+		ShortVersion = "1.0.0",
+		CertificateP12Base64 = Convert.ToBase64String([1, 2, 3]),
+		ProvisioningProfileBase64 = Convert.ToBase64String([4, 5, 6]),
+		CertificatePassword = "cert",
+		KeychainPassword = "kc",
+	};
+
+	private static void AssertTornDown(List<string[]> securityCalls, string profilesDir)
+	{
+		// The host's default keychain is recorded before the signing keychain replaces it.
+		int recorded = securityCalls.FindIndex(c => c is ["default-keychain"]);
+		int created = securityCalls.FindIndex(c => c.Length > 0 && c[0] == "create-keychain");
+		Assert.IsTrue(recorded >= 0 && recorded < created, "The previous default keychain must be read before create-keychain.");
+
+		// A stale signing keychain is deleted before creating a fresh one.
+		int staleDelete = securityCalls.FindIndex(c => c is ["delete-keychain", "build.keychain"]);
+		Assert.IsTrue(staleDelete >= 0 && staleDelete < created, "A stale build.keychain must be deleted before create-keychain.");
+
+		// After archiving: the previous default comes back, and the signing keychain is deleted.
+		int restored = securityCalls.FindIndex(c => c is ["default-keychain", "-s", LoginKeychain]);
+		int deleted = securityCalls.FindLastIndex(c => c is ["delete-keychain", "build.keychain"]);
+		Assert.IsGreaterThan(created, restored, "The previous default keychain must be restored after signing.");
+		Assert.IsGreaterThan(created, deleted, "build.keychain must be deleted after signing.");
+
+		Assert.IsFalse(File.Exists(Path.Combine(profilesDir, IosService.ProvisioningProfileFileName)), "The installed provisioning profile must be deleted.");
+	}
+
+	[TestMethod]
+	public async Task SignAndArchiveHeadsAsync_ArchiveSucceeds_TearsDownKeychainAndProfile()
+	{
+		List<string[]> securityCalls = ArrangeSecurityForTeardown();
+		string profilesDir = Path.Combine(_tempDir, "profiles");
+		string head = Path.Combine(_tempDir, "MyApp.iOS", "MyApp.iOS.csproj");
+		string ipa = Path.Combine(_tempDir, "MyApp.iOS", "bin", "MyApp.ipa");
+		Directory.CreateDirectory(Path.GetDirectoryName(ipa)!);
+		await File.WriteAllTextAsync(ipa, "ipa", TestContext.CancellationToken).ConfigureAwait(false);
+		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(0);
+
+		List<string> ipas = await CreateServiceWithProfilesIn(profilesDir)
+			.SignAndArchiveHeadsAsync(SigningOptions(), [head], TestContext.CancellationToken).ConfigureAwait(false);
+
+		CollectionAssert.AreEqual(new[] { ipa }, ipas);
+		AssertTornDown(securityCalls, profilesDir);
+	}
+
+	[TestMethod]
+	public async Task SignAndArchiveHeadsAsync_ArchiveFails_TearsDownAndKeepsTheArchiveError()
+	{
+		List<string[]> securityCalls = ArrangeSecurityForTeardown();
+		string profilesDir = Path.Combine(_tempDir, "profiles");
+		string head = Path.Combine(_tempDir, "MyApp.iOS", "MyApp.iOS.csproj");
+		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(1);
+
+		InvalidOperationException ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => CreateServiceWithProfilesIn(profilesDir).SignAndArchiveHeadsAsync(SigningOptions(), [head], TestContext.CancellationToken)).ConfigureAwait(false);
+
+		StringAssert.Contains(ex.Message, "iOS archive failed");
+		AssertTornDown(securityCalls, profilesDir);
+	}
+
+	[TestMethod]
+	public async Task SignAndArchiveHeadsAsync_SigningSetupFails_StillDeletesTheKeychain()
+	{
+		List<string[]> securityCalls = ArrangeSecurityForTeardown();
+		_processRunner.RunWithCallbackAsync("security", Arg.Any<IReadOnlyList<string>>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(callInfo =>
+			{
+				string[] arguments = [.. callInfo.ArgAt<IReadOnlyList<string>>(1)];
+				securityCalls.Add(arguments);
+				return arguments[0] == "set-key-partition-list" ? 1 : 0;
+			});
+		string profilesDir = Path.Combine(_tempDir, "profiles");
+
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => CreateServiceWithProfilesIn(profilesDir).SignAndArchiveHeadsAsync(SigningOptions(), [Path.Combine(_tempDir, "x.csproj")], TestContext.CancellationToken)).ConfigureAwait(false);
+
+		Assert.IsTrue(securityCalls.Any(c => c is ["default-keychain", "-s", LoginKeychain]));
+		Assert.IsTrue(securityCalls.Last() is ["delete-keychain", "build.keychain"]);
+		await _processRunner.DidNotReceive().RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task SignAndArchiveHeadsAsync_StaleSigningKeychainWasDefault_DoesNotRestoreIt()
+	{
+		List<string[]> securityCalls = [];
+		_processRunner.RunWithCallbackAsync("security", Arg.Any<IReadOnlyList<string>>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(0);
+		_processRunner.RunAsync("security", Arg.Any<IReadOnlyList<string>>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+			.Returns(callInfo =>
+			{
+				string[] arguments = [.. callInfo.ArgAt<IReadOnlyList<string>>(1)];
+				securityCalls.Add(arguments);
+				string output = arguments is ["default-keychain"] ? "    \"/Users/me/Library/Keychains/build.keychain-db\"\n" : string.Empty;
+				return new ProcessResult { ExitCode = 0, StandardOutput = output, StandardError = string.Empty };
+			});
+		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(1);
+
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => CreateServiceWithProfilesIn(Path.Combine(_tempDir, "profiles")).SignAndArchiveHeadsAsync(SigningOptions(), [Path.Combine(_tempDir, "x.csproj")], TestContext.CancellationToken)).ConfigureAwait(false);
+
+		Assert.IsFalse(securityCalls.Any(c => c.Length == 3 && c[0] == "default-keychain"), "A stale build.keychain must not be restored as the default.");
+		Assert.IsTrue(securityCalls.Last() is ["delete-keychain", "build.keychain"]);
+	}
+
+	[TestMethod]
+	[DataRow("    \"/Users/me/Library/Keychains/login.keychain-db\"\n", "/Users/me/Library/Keychains/login.keychain-db")]
+	[DataRow("\"/Library/Keychains/My Keys.keychain\"", "/Library/Keychains/My Keys.keychain")]
+	[DataRow("", null)]
+	[DataRow("   \n", null)]
+	public void ParseKeychainPath_ReadsTheQuotedPath(string output, string? expected) =>
+		Assert.AreEqual(expected, IosService.ParseKeychainPath(output));
+
 	// SetupSigningAsync — empty certificate
 
 	[TestMethod]

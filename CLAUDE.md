@@ -182,7 +182,10 @@ provisioning) and `CFBundleVersion` (the build number, defaulting to
 distribution certificate into a temporary `build.keychain` (with the OpenSSL 3DES
 transcode fallback for stubborn `.p12` files), installs the provisioning profile,
 and runs `dotnet publish -p:ArchiveOnBuild=true -p:BuildIpa=true` to produce a
-signed `.ipa`. The signing inputs carry secrets and are never logged; only the
+signed `.ipa`. Afterwards, whether archiving succeeded or failed, it restores the host's
+previous default keychain, deletes `build.keychain` and deletes the installed profile, so a
+self-hosted Mac or a local run is left as it was and a second run does not collide with the
+first. The signing inputs carry secrets and are never logged; only the
 `IosSigningAvailable` boolean surfaces in output.
 
 The `ios upload` command is the TestFlight delivery path (plan phase 4). It gates
