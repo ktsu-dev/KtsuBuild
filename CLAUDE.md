@@ -160,9 +160,10 @@ The signed `package`/`upload` path stays explicit (it is release-tag gated), so
 `ci` never touches signing material.
 
 The `ios build` command is the pull-request validation path for iOS consumers
-(plan phase 2). It auto-detects iOS heads (executable projects on a `net*-ios`
-target framework), builds each for `iossimulator-arm64` and `ios-arm64` with
-signing disabled (`-p:EnableCodeSigning=false`, no secrets), and verifies the
+(plan phase 2). It auto-detects iOS heads (executable projects with a `net*-ios`
+target framework, including ones that also target `net10.0`, or whose framework comes
+from `ktsu.Sdk.iOS`), builds each for `iossimulator-arm64` and `ios-arm64` with
+`-f` pinned to the iOS framework and signing disabled (`-p:EnableCodeSigning=false`, no secrets), and verifies the
 device `.app` bundle was produced. `--require-framework <name>` (repeatable)
 fails the device build when a named native framework (for example
 `libSkiaSharp`) is not embedded in the bundle, catching the asset-resolution

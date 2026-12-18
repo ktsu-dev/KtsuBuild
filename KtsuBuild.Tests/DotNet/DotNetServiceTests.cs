@@ -1420,6 +1420,36 @@ public class DotNetServiceTests
 	}
 
 	[TestMethod]
+	public async Task BuildIosAsync_MultiTargetedHead_PinsTheIosFramework()
+	{
+		await File.WriteAllTextAsync(Path.Combine(_tempDir, "App.csproj"),
+			"<Project><PropertyGroup><OutputType>Exe</OutputType><TargetFrameworks>net10.0;net10.0-ios</TargetFrameworks></PropertyGroup></Project>", TestContext.CancellationToken).ConfigureAwait(false);
+		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(0);
+
+		// Relative to the workspace, as the build service passes heads that came from an explicit --project.
+		await _service.BuildIosAsync(_tempDir, "App.csproj", "ios-arm64").ConfigureAwait(false);
+
+		await _processRunner.Received(1).RunWithCallbackAsync("dotnet",
+			ArgMatch.NotNull<string>(a => a.Contains(" -f net10.0-ios ")),
+			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task BuildIosAsync_SdkProvidedFramework_PassesNoFrameworkFlag()
+	{
+		await File.WriteAllTextAsync(Path.Combine(_tempDir, "Demo.iOS.csproj"), IosSdkElementHead, TestContext.CancellationToken).ConfigureAwait(false);
+		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(0);
+
+		await _service.BuildIosAsync(_tempDir, "Demo.iOS.csproj", "ios-arm64").ConfigureAwait(false);
+
+		await _processRunner.Received(1).RunWithCallbackAsync("dotnet",
+			ArgMatch.NotNull<string>(a => !a.Contains(" -f ")),
+			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
+	[TestMethod]
 	public async Task BuildIosAsync_Unsigned_DisablesCodeSigning()
 	{
 		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
@@ -1512,6 +1542,46 @@ public class DotNetServiceTests
 
 		Assert.AreEqual(1, heads.Count);
 		Assert.IsTrue(heads[0].EndsWith("Demo.iOS.csproj", StringComparison.Ordinal));
+	}
+
+	[TestMethod]
+	public void GetIosHeads_FindsMultiTargetedHeadAndLeavesItNeutralForHostGating()
+	{
+		string headDir = Path.Combine(_tempDir, "MyApp");
+		Directory.CreateDirectory(headDir);
+		string projPath = Path.Combine(headDir, "MyApp.csproj");
+		File.WriteAllText(projPath,
+			"<Project><PropertyGroup><OutputType>Exe</OutputType><TargetFrameworks>net10.0;net10.0-ios</TargetFrameworks></PropertyGroup></Project>");
+
+		IReadOnlyList<string> heads = _service.GetIosHeads(_tempDir);
+
+		Assert.AreEqual(1, heads.Count);
+		Assert.IsTrue(heads[0].EndsWith("MyApp.csproj", StringComparison.Ordinal));
+
+		// Host gating is unchanged: the desktop target still builds on any host.
+		Assert.AreEqual(ProjectPlatform.Neutral, _service.GetProjectPlatform(projPath));
+	}
+
+	[TestMethod]
+	public void GetIosHeads_ExcludesMultiTargetedLibrary()
+	{
+		string libDir = Path.Combine(_tempDir, "MyLib");
+		Directory.CreateDirectory(libDir);
+		File.WriteAllText(Path.Combine(libDir, "MyLib.csproj"),
+			"<Project><PropertyGroup><TargetFrameworks>net10.0;net10.0-ios</TargetFrameworks></PropertyGroup></Project>");
+
+		Assert.AreEqual(0, _service.GetIosHeads(_tempDir).Count);
+	}
+
+	[TestMethod]
+	public void GetIosHeads_IgnoresPropertyTokenThatMentionsIos()
+	{
+		string appDir = Path.Combine(_tempDir, "MyApp.CLI");
+		Directory.CreateDirectory(appDir);
+		File.WriteAllText(Path.Combine(appDir, "MyApp.CLI.csproj"),
+			"<Project><PropertyGroup><OutputType>Exe</OutputType><TargetFrameworks>net10.0;$(Tfm-ios)</TargetFrameworks></PropertyGroup></Project>");
+
+		Assert.AreEqual(0, _service.GetIosHeads(_tempDir).Count);
 	}
 
 	[TestMethod]
