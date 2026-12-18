@@ -43,7 +43,6 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 	private const string SecurityTool = "security";
 
 #pragma warning disable SYSLIB1045 // GeneratedRegex not available in netstandard2.0/2.1
-	private static readonly Regex TargetFrameworkRegex = new(@"<TargetFrameworks?>\s*([^<]+?)\s*</TargetFrameworks?>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 	private static readonly Regex ShortVersionRegex = new(@"^[0-9]+(\.[0-9]+){0,2}$", RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 	private static readonly Regex BundleIdRegex = new(@"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$", RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 #pragma warning restore SYSLIB1045
@@ -863,29 +862,8 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 	/// </summary>
 	/// <param name="projectPath">The iOS head project file.</param>
 	/// <returns>The iOS target framework moniker, or null.</returns>
-	public static string? ResolveIosFramework(string projectPath)
-	{
-		Ensure.NotNull(projectPath);
-		if (!File.Exists(projectPath))
-		{
-			return null;
-		}
-
-		string content = File.ReadAllText(projectPath);
-		foreach (Match match in TargetFrameworkRegex.Matches(content))
-		{
-			foreach (string tfm in match.Groups[1].Value.Split([';'], StringSplitOptions.RemoveEmptyEntries))
-			{
-				string trimmed = tfm.Trim();
-				if (trimmed.Contains("-ios", StringComparison.OrdinalIgnoreCase))
-				{
-					return trimmed;
-				}
-			}
-		}
-
-		return null;
-	}
+	public static string? ResolveIosFramework(string projectPath) =>
+		DotNetService.ResolveIosTargetFramework(projectPath);
 
 	/// <summary>
 	/// Finds the most recently written <c>.ipa</c> under a search root. Returns null when

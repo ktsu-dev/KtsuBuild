@@ -396,7 +396,13 @@ public class DotNetService(IProcessRunner processRunner, IBuildLogger logger, st
 			? string.Empty
 			: " -p:EnableCodeSigning=false -p:CodesignKey= -p:CodesignProvision=";
 
-		string args = $"build \"{projectPath}\" --configuration {configuration} " +
+		// A head that multi-targets desktop and iOS would otherwise be built for every target
+		// framework with an iOS runtime identifier, so pin the iOS one. A head whose target
+		// framework comes from ktsu.Sdk.iOS declares none, and needs no flag.
+		string? iosFramework = ResolveIosTargetFramework(ResolveAgainst(workingDirectory, projectPath));
+		string frameworkArg = iosFramework is null ? string.Empty : $" -f {iosFramework}";
+
+		string args = $"build \"{projectPath}\" --configuration {configuration}{frameworkArg} " +
 			$"-p:RuntimeIdentifier={runtimeIdentifier} -p:BuildIpa=false{signingArgs} {QuietLogger}";
 
 		int exitCode = await processRunner.RunWithCallbackAsync(
@@ -418,7 +424,38 @@ public class DotNetService(IProcessRunner processRunner, IBuildLogger logger, st
 	{
 		Ensure.NotNull(workingDirectory);
 		return [.. GetProjectFiles(workingDirectory)
-			.Where(p => GetProjectPlatform(p) == ProjectPlatform.Ios && IsExecutableProject(p))];
+			.Where(p => IsExecutableProject(p) && IsIosCapable(p))];
+	}
+
+	/// <summary>
+	/// Determines whether a project can produce an iOS app: it is classified
+	/// <see cref="ProjectPlatform.Ios"/>, or any of its target frameworks is an iOS one. This is
+	/// deliberately separate from <see cref="GetProjectPlatform"/>, which host gating uses: a
+	/// project that targets <c>net10.0;net10.0-ios</c> is <see cref="ProjectPlatform.Neutral"/>
+	/// because it builds on any host, but it is still an iOS head.
+	/// </summary>
+	/// <param name="projectPath">The project file.</param>
+	/// <returns>True if the project targets iOS.</returns>
+	private bool IsIosCapable(string projectPath) =>
+		GetProjectPlatform(projectPath) == ProjectPlatform.Ios || ResolveIosTargetFramework(projectPath) is not null;
+
+	/// <summary>
+	/// Returns the first iOS target framework a project file declares, such as
+	/// <c>net10.0-ios</c>, or null when the file cannot be read or declares none. A
+	/// <c>$(...)</c> property token is not read as a target framework.
+	/// </summary>
+	/// <param name="projectPath">The project file.</param>
+	/// <returns>The iOS target framework moniker, or null.</returns>
+	public static string? ResolveIosTargetFramework(string projectPath)
+	{
+		Ensure.NotNull(projectPath);
+		if (!File.Exists(projectPath))
+		{
+			return null;
+		}
+
+		return GetTargetFrameworks(File.ReadAllText(projectPath))
+			.FirstOrDefault(tfm => !IsPropertyReference(tfm) && tfm.Contains("-ios", StringComparison.OrdinalIgnoreCase));
 	}
 
 	/// <summary>
