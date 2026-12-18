@@ -24,10 +24,18 @@ using static Polyfill;
 public class IosService(IDotNetService dotNetService, IProcessRunner processRunner, IBuildLogger logger) : IIosService
 {
 	/// <summary>
-	/// The temporary keychain the distribution certificate is imported into. The CI
-	/// runner is ephemeral, so the keychain lives only for the run.
+	/// The temporary keychain the distribution certificate is imported into. It lives only
+	/// for the packaging run: <see cref="TeardownSigningAsync"/> deletes it and restores the
+	/// host's previous default keychain, because a self-hosted Mac or a developer's machine
+	/// outlives the run.
 	/// </summary>
 	public const string SigningKeychain = "build.keychain";
+
+	/// <summary>
+	/// The file name the provisioning profile is installed under, in
+	/// <see cref="ProvisioningProfilesDirectory"/>.
+	/// </summary>
+	internal const string ProvisioningProfileFileName = "ktsubuild-distribution.mobileprovision";
 
 	/// <summary>
 	/// The macOS keychain command-line tool used to manage the signing keychain.
@@ -39,6 +47,29 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 	private static readonly Regex ShortVersionRegex = new(@"^[0-9]+(\.[0-9]+){0,2}$", RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 	private static readonly Regex BundleIdRegex = new(@"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$", RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 #pragma warning restore SYSLIB1045
+
+	/// <summary>
+	/// The default keychain the host had before <see cref="SetupSigningAsync"/> replaced it,
+	/// or null when it could not be read. Restored by <see cref="TeardownSigningAsync"/>.
+	/// </summary>
+	private string? previousDefaultKeychain;
+
+	/// <summary>
+	/// The provisioning profile <see cref="SetupSigningAsync"/> installed, or null when none was.
+	/// Deleted by <see cref="TeardownSigningAsync"/>.
+	/// </summary>
+	private string? installedProfilePath;
+
+	/// <summary>
+	/// Gets or sets the directory the provisioning profile is installed into. Xcode reads
+	/// profiles from <c>~/Library/MobileDevice/Provisioning Profiles</c>; tests point this
+	/// elsewhere so they never write under the user's home.
+	/// </summary>
+	internal string ProvisioningProfilesDirectory { get; set; } = Path.Combine(
+		Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+		"Library",
+		"MobileDevice",
+		"Provisioning Profiles");
 
 	/// <inheritdoc/>
 	public async Task<IosPackageResult> PackageAsync(IosPackageOptions options, CancellationToken cancellationToken = default)
@@ -82,11 +113,39 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 			return new IosPackageResult { Success = true };
 		}
 
-		// Provision the toolchain and import the signing material once, then archive each
-		// head against it.
+		// Provision the toolchain, then import the signing material once and archive each head
+		// against it.
 		await ProvisionToolchainAsync(options.XcodeVersion, options.WorkloadVersion, cancellationToken).ConfigureAwait(false);
-		await SetupSigningAsync(options, cancellationToken).ConfigureAwait(false);
+		List<string> ipas = await SignAndArchiveHeadsAsync(options, heads, cancellationToken).ConfigureAwait(false);
 
+		return new IosPackageResult { Success = true, IpaPaths = ipas };
+	}
+
+	/// <summary>
+	/// Imports the signing material, archives every head against it, and then tears the signing
+	/// material down again, whether archiving succeeded or failed. Without the teardown a
+	/// persistent Mac keeps <see cref="SigningKeychain"/> as its default keychain, unlocked and
+	/// holding the distribution certificate, and the next run fails to create it again.
+	/// </summary>
+	/// <param name="options">The packaging options.</param>
+	/// <param name="heads">The heads to archive.</param>
+	/// <param name="cancellationToken">A cancellation token.</param>
+	/// <returns>The produced <c>.ipa</c> paths, one per head.</returns>
+	internal async Task<List<string>> SignAndArchiveHeadsAsync(IosPackageOptions options, IReadOnlyList<string> heads, CancellationToken cancellationToken)
+	{
+		try
+		{
+			await SetupSigningAsync(options, cancellationToken).ConfigureAwait(false);
+			return await ArchiveHeadsAsync(options, heads, cancellationToken).ConfigureAwait(false);
+		}
+		finally
+		{
+			await TeardownSigningAsync().ConfigureAwait(false);
+		}
+	}
+
+	private async Task<List<string>> ArchiveHeadsAsync(IosPackageOptions options, IReadOnlyList<string> heads, CancellationToken cancellationToken)
+	{
 		List<string> ipas = [];
 		foreach (string head in heads)
 		{
@@ -118,7 +177,7 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 			ipas.Add(ipa);
 		}
 
-		return new IosPackageResult { Success = true, IpaPaths = ipas };
+		return ipas;
 	}
 
 	/// <inheritdoc/>
@@ -727,6 +786,49 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 	}
 
 	/// <summary>
+	/// Undoes <see cref="SetupSigningAsync"/>: restores the host's previous default keychain,
+	/// deletes <see cref="SigningKeychain"/>, and deletes the installed provisioning profile.
+	/// Every step is best-effort and runs even when an earlier one fails, so a teardown that
+	/// runs after a failed archive never replaces that failure with its own. It does not take a
+	/// cancellation token: a cancelled run is exactly the one that still has to clean up.
+	/// </summary>
+	/// <returns>A task that completes when the teardown has been attempted.</returns>
+	public async Task TeardownSigningAsync()
+	{
+		if (!string.IsNullOrEmpty(previousDefaultKeychain))
+		{
+			await TryRunSecurityAsync(["default-keychain", "-s", previousDefaultKeychain!], "restore the previous default keychain").ConfigureAwait(false);
+			previousDefaultKeychain = null;
+		}
+
+		await TryRunSecurityAsync(["delete-keychain", SigningKeychain], "delete the signing keychain").ConfigureAwait(false);
+
+		if (installedProfilePath is not null)
+		{
+			TryDeleteFile(installedProfilePath);
+			installedProfilePath = null;
+		}
+	}
+
+	private async Task TryRunSecurityAsync(IReadOnlyList<string> arguments, string description)
+	{
+#pragma warning disable CA1031 // Teardown is best-effort: one failed step must not skip the others or mask the run's own error
+		try
+		{
+			ProcessResult result = await processRunner.RunAsync(SecurityTool, arguments, null, CancellationToken.None).ConfigureAwait(false);
+			if (!result.Success)
+			{
+				logger.WriteWarning($"Could not {description} (exit code {result.ExitCode}).");
+			}
+		}
+		catch (Exception ex)
+		{
+			logger.WriteWarning($"Could not {description}: {ex.Message}");
+		}
+#pragma warning restore CA1031
+	}
+
+	/// <summary>
 	/// Returns the iOS heads to act on: the explicit project when one is given, otherwise
 	/// every head detected in the workspace. A relative project names a path in the
 	/// workspace, where <c>dotnet</c> runs, not in the process directory, so it is
@@ -870,12 +972,44 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 
 	private async Task CreateKeychainAsync(string keychainPassword, CancellationToken cancellationToken)
 	{
-		// A fresh, default, unlocked keychain with an auto-lock timeout. The runner is
-		// ephemeral, so this lives only for the run.
+		// Record the host's default keychain so teardown can restore it. A stale signing
+		// keychain left as the default by a run that died before teardown is not worth
+		// restoring, since teardown deletes it.
+		ProcessResult current = await processRunner.RunAsync(SecurityTool, ["default-keychain"], null, cancellationToken).ConfigureAwait(false);
+		previousDefaultKeychain = current.Success ? ParseKeychainPath(current.StandardOutput) : null;
+		if (previousDefaultKeychain is not null && IsSigningKeychain(previousDefaultKeychain))
+		{
+			previousDefaultKeychain = null;
+		}
+
+		// A keychain left behind by a run that died before teardown would make create-keychain
+		// fail with "already exists". Deleting a keychain that is not there fails, which is fine.
+		await processRunner.RunAsync(SecurityTool, ["delete-keychain", SigningKeychain], null, cancellationToken).ConfigureAwait(false);
+
+		// A fresh, default, unlocked keychain with an auto-lock timeout, torn down after archiving.
 		await RunOrThrowAsync(SecurityTool, ["create-keychain", "-p", keychainPassword, SigningKeychain], null, "Failed to create the signing keychain.", cancellationToken).ConfigureAwait(false);
 		await RunOrThrowAsync(SecurityTool, ["default-keychain", "-s", SigningKeychain], null, "Failed to set the default keychain.", cancellationToken).ConfigureAwait(false);
 		await RunOrThrowAsync(SecurityTool, ["unlock-keychain", "-p", keychainPassword, SigningKeychain], null, "Failed to unlock the signing keychain.", cancellationToken).ConfigureAwait(false);
 		await RunOrThrowAsync(SecurityTool, ["set-keychain-settings", "-lut", "3600", SigningKeychain], null, "Failed to configure keychain settings.", cancellationToken).ConfigureAwait(false);
+	}
+
+	/// <summary>
+	/// Reads the keychain path out of <c>security default-keychain</c>'s output, which prints
+	/// it indented and quoted, such as <c>    "/Users/me/Library/Keychains/login.keychain-db"</c>.
+	/// </summary>
+	/// <param name="output">The command's standard output.</param>
+	/// <returns>The keychain path, or null when the output names none.</returns>
+	internal static string? ParseKeychainPath(string? output)
+	{
+		string path = (output ?? string.Empty).Trim().Trim('"').Trim();
+		return path.Length == 0 ? null : path;
+	}
+
+	private static bool IsSigningKeychain(string keychainPath)
+	{
+		string name = Path.GetFileName(keychainPath);
+		return string.Equals(name, SigningKeychain, StringComparison.Ordinal)
+			|| string.Equals(name, SigningKeychain + "-db", StringComparison.Ordinal);
 	}
 
 	private async Task ImportCertificateAsync(byte[] certBytes, IosPackageOptions options, string workDir, CancellationToken cancellationToken)
@@ -943,14 +1077,11 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 
 	private async Task InstallProvisioningProfileAsync(byte[] profileBytes, CancellationToken cancellationToken)
 	{
-		string profileDir = Path.Combine(
-			Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-			"Library",
-			"MobileDevice",
-			"Provisioning Profiles");
+		string profileDir = ProvisioningProfilesDirectory;
 		Directory.CreateDirectory(profileDir);
 
-		string profilePath = Path.Combine(profileDir, "ktsubuild-distribution.mobileprovision");
+		string profilePath = Path.Combine(profileDir, ProvisioningProfileFileName);
+		installedProfilePath = profilePath;
 #if NETSTANDARD
 		File.WriteAllBytes(profilePath, profileBytes);
 		cancellationToken.ThrowIfCancellationRequested();
