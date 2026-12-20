@@ -113,8 +113,7 @@ public static partial class ShippedVariants
 			{
 				variants.Add(ShippedVariant.Tool);
 			}
-			else if (SdkReferencePatterns.PlatformSuffixes.Contains(variant, StringComparer.OrdinalIgnoreCase)
-				|| NonDesktopAppSuffixes.Contains(variant, StringComparer.OrdinalIgnoreCase))
+			else if (DeclaresAppPlatform(variant))
 			{
 				declaresPlatform = true;
 			}
@@ -145,6 +144,14 @@ public static partial class ShippedVariants
 
 		return Order(variants);
 	}
+
+	/// <summary>
+	/// Determines whether an SDK suffix names a platform the project builds an app for: a desktop
+	/// platform, or one of <see cref="NonDesktopAppSuffixes"/>.
+	/// </summary>
+	private static bool DeclaresAppPlatform(string variant) =>
+		SdkReferencePatterns.PlatformSuffixes.Contains(variant, StringComparer.OrdinalIgnoreCase)
+		|| NonDesktopAppSuffixes.Contains(variant, StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// Combines the variants found across a repository's projects.
