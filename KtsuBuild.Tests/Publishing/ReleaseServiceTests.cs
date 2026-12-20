@@ -122,6 +122,59 @@ public class ReleaseServiceTests
 			ArgMatch.NotNull<PublishOptions>(o => o.ProjectPath == projPath), Arg.Any<CancellationToken>()).ConfigureAwait(false);
 	}
 
+	// dotnet publish refuses a multi-targeted project without -f (NETSDK1129), which stopped the
+	// release before any package or GitHub release went out (#351).
+	[TestMethod]
+	[DataRow("net10.0;net10.0-ios", "net10.0")]
+	[DataRow("net10.0;net9.0", "net10.0")]
+	public async Task ExecuteReleaseAsync_MultiTargetedExecutable_PublishesNeutralFramework(string targetFrameworks, string expected)
+	{
+		string projPath = await WriteExecutableAsync("MyApp", $"<Project><PropertyGroup><OutputType>Exe</OutputType><TargetFrameworks>{targetFrameworks}</TargetFrameworks></PropertyGroup></Project>").ConfigureAwait(false);
+
+		await _service.ExecuteReleaseAsync(CreateDefaultConfig(), _tempDir, "Release").ConfigureAwait(false);
+
+		await _dotNetService.Received(7).PublishAsync(
+			ArgMatch.NotNull<PublishOptions>(o => o.ProjectPath == projPath && o.Framework == expected), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+		await _dotNetService.DidNotReceive().PublishAsync(
+			ArgMatch.NotNull<PublishOptions>(o => o.Framework != expected), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task ExecuteReleaseAsync_SingleTargetExecutable_PublishesWithoutFramework()
+	{
+		await WriteExecutableAsync("MyApp", "<Project><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>").ConfigureAwait(false);
+
+		await _service.ExecuteReleaseAsync(CreateDefaultConfig(), _tempDir, "Release").ConfigureAwait(false);
+
+		await _dotNetService.Received(7).PublishAsync(
+			ArgMatch.NotNull<PublishOptions>(o => o.Framework == null), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task ExecuteReleaseAsync_MultiTargetedExecutableWithNoNeutralFramework_IsNotPublished()
+	{
+		IBuildLogger logger = Substitute.For<IBuildLogger>();
+		ReleaseService service = new(_dotNetService, _nuGetPublisher, _gitHubService, logger);
+		await WriteExecutableAsync("MyApp", "<Project><PropertyGroup><OutputType>Exe</OutputType><TargetFrameworks>net10.0-ios;net10.0-android</TargetFrameworks></PropertyGroup></Project>").ConfigureAwait(false);
+
+		await service.ExecuteReleaseAsync(CreateDefaultConfig(), _tempDir, "Release").ConfigureAwait(false);
+
+		await _dotNetService.DidNotReceive().PublishAsync(Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+		logger.Received().WriteWarning(ArgMatch.NotNull<string>(m => m.Contains("MyApp")));
+	}
+
+	private async Task<string> WriteExecutableAsync(string name, string content)
+	{
+		string projPath = Path.Combine(_tempDir, name, $"{name}.csproj");
+		Directory.CreateDirectory(Path.GetDirectoryName(projPath)!);
+		await File.WriteAllTextAsync(projPath, content).ConfigureAwait(false);
+
+		_dotNetService.GetProjectFiles(Arg.Any<string>()).Returns([projPath]);
+		_dotNetService.IsExecutableProject(projPath).Returns(true);
+		_dotNetService.PublishAsync(Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+		return projPath;
+	}
+
 	[TestMethod]
 	public async Task ExecuteReleaseAsync_PublishesToGitHub_WhenTokenAvailable()
 	{

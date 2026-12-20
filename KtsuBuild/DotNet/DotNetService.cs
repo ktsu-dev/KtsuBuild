@@ -42,6 +42,7 @@ public class DotNetService(IProcessRunner processRunner, IBuildLogger logger, st
 	// with Winget.ProjectDetector so the two classifications cannot drift apart.
 	private static readonly Regex SdkExecutableRegex = new(SdkReferencePatterns.ExecutableSdk, RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 	private static readonly Regex SdkIosRegex = new(SdkReferencePatterns.IosSdk, RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
+	private static readonly Regex NeutralNetFrameworkRegex = new(@"^net(\d+)\.(\d+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 	private static readonly Regex TargetFrameworkRegex = new(@"<TargetFrameworks?>\s*([^<]+?)\s*</TargetFrameworks?>", RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 #pragma warning restore SYSLIB1045
 
@@ -356,7 +357,8 @@ public class DotNetService(IProcessRunner processRunner, IBuildLogger logger, st
 		Ensure.NotNull(options);
 		Directory.CreateDirectory(options.OutputPath);
 
-		string args = $"publish \"{options.ProjectPath}\" --configuration {options.Configuration} --runtime {options.Runtime} " +
+		string framework = string.IsNullOrWhiteSpace(options.Framework) ? string.Empty : $"-f {options.Framework} ";
+		string args = $"publish \"{options.ProjectPath}\" {framework}--configuration {options.Configuration} --runtime {options.Runtime} " +
 			$"--self-contained {options.SelfContained.ToString().ToLowerInvariant()} --output \"{options.OutputPath}\" " +
 			$"-p:PublishSingleFile={options.SingleFile.ToString().ToLowerInvariant()} " +
 			$"-p:PublishTrimmed=false -p:DebugType=none -p:DebugSymbols=false {QuietLogger}";
@@ -741,6 +743,42 @@ public class DotNetService(IProcessRunner processRunner, IBuildLogger logger, st
 		return OutputTypeExeRegex.IsMatch(content) ||
 			   OutputTypeWinExeRegex.IsMatch(content) ||
 			   SdkExecutableRegex.IsMatch(content);
+	}
+
+	/// <summary>
+	/// Returns the target frameworks a project file declares literally, skipping any <c>$(...)</c>
+	/// property token, or an empty list when the file cannot be read.
+	/// </summary>
+	/// <param name="projectPath">The project file.</param>
+	/// <returns>The literal target framework monikers, in declaration order.</returns>
+	public static IReadOnlyList<string> GetLiteralTargetFrameworks(string projectPath)
+	{
+		Ensure.NotNull(projectPath);
+		if (!File.Exists(projectPath))
+		{
+			return [];
+		}
+
+		return [.. GetTargetFrameworks(File.ReadAllText(projectPath)).Where(tfm => !IsPropertyReference(tfm)).Distinct(StringComparer.OrdinalIgnoreCase)];
+	}
+
+	/// <summary>
+	/// Chooses the target framework a desktop runtime is published for: the highest platform-neutral
+	/// <c>netX.Y</c> framework. An <c>-ios</c>, <c>-android</c>, <c>-windows</c> or other
+	/// platform-specific framework is never chosen, and neither is <c>netstandard</c>.
+	/// </summary>
+	/// <param name="targetFrameworks">The project's literal target frameworks.</param>
+	/// <returns>The framework to publish, or null when none is platform-neutral.</returns>
+	public static string? SelectDesktopPublishFramework(IEnumerable<string> targetFrameworks)
+	{
+		Ensure.NotNull(targetFrameworks);
+		return targetFrameworks
+			.Select(tfm => (tfm, match: NeutralNetFrameworkRegex.Match(tfm)))
+			.Where(x => x.match.Success)
+			.OrderByDescending(x => int.Parse(x.match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture))
+			.ThenByDescending(x => int.Parse(x.match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture))
+			.Select(x => x.tfm)
+			.FirstOrDefault();
 	}
 
 	private static bool IsPropertyReference(string targetFramework) =>
