@@ -750,6 +750,58 @@ public class DotNetServiceTests
 			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
 	}
 
+	// A multi-targeted project cannot be published without -f (NETSDK1129, #351).
+	[TestMethod]
+	public async Task PublishAsync_WithFramework_PassesFramework()
+	{
+		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(0);
+
+		PublishOptions options = PublishOpts(_tempDir, Path.Combine(_tempDir, "publish"));
+		options.Framework = "net10.0";
+		await _service.PublishAsync(options).ConfigureAwait(false);
+
+		await _processRunner.Received(1).RunWithCallbackAsync("dotnet",
+			ArgMatch.NotNull<string>(a => a.Contains("publish \"project.csproj\" -f net10.0 --configuration")),
+			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task PublishAsync_WithoutFramework_PassesNoFramework()
+	{
+		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(0);
+
+		await _service.PublishAsync(PublishOpts(_tempDir, Path.Combine(_tempDir, "publish"))).ConfigureAwait(false);
+
+		await _processRunner.Received(1).RunWithCallbackAsync("dotnet",
+			ArgMatch.NotNull<string>(a => a.Contains("publish \"project.csproj\" --configuration") && !a.Contains(" -f ")),
+			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	[DataRow("net10.0;net10.0-ios", "net10.0")]
+	[DataRow("net9.0;net10.0", "net10.0")]
+	[DataRow("net8.0;net10.0;net9.0", "net10.0")]
+	[DataRow("net10.0-ios;net9.0", "net9.0")]
+	[DataRow("netstandard2.0;net8.0", "net8.0")]
+	[DataRow("net10.0-ios;net10.0-android", null)]
+	[DataRow("netstandard2.0;netstandard2.1", null)]
+	public void SelectDesktopPublishFramework_ChoosesHighestNeutralFramework(string targetFrameworks, string? expected)
+	{
+		ArgumentNullException.ThrowIfNull(targetFrameworks);
+		Assert.AreEqual(expected, DotNetService.SelectDesktopPublishFramework(targetFrameworks.Split(';')));
+	}
+
+	[TestMethod]
+	public async Task GetLiteralTargetFrameworks_SkipsPropertyReferences()
+	{
+		string project = Path.Combine(_tempDir, "Head.csproj");
+		await File.WriteAllTextAsync(project, "<Project><PropertyGroup><TargetFrameworks>$(KtsuTfms);net10.0;net10.0-ios</TargetFrameworks></PropertyGroup></Project>").ConfigureAwait(false);
+
+		Assert.AreEqual("net10.0;net10.0-ios", string.Join(";", DotNetService.GetLiteralTargetFrameworks(project)));
+	}
+
 	[TestMethod]
 	public async Task PublishAsync_Failure_ThrowsInvalidOperationException()
 	{

@@ -28,6 +28,13 @@ public class PublishOptions
 	public required string Runtime { get; set; }
 
 	/// <summary>
+	/// Gets or sets the target framework to publish (for example <c>net10.0</c>), or null to let
+	/// <c>dotnet publish</c> use the project's only one. A project with more than one target
+	/// framework cannot be published without it (NETSDK1129).
+	/// </summary>
+	public string? Framework { get; set; }
+
+	/// <summary>
 	/// Gets or sets the build configuration (Debug/Release).
 	/// </summary>
 	public string Configuration { get; set; } = "Release";

@@ -69,6 +69,20 @@ public class ReleaseService(IDotNetService dotNetService, INuGetPublisher nuGetP
 
 			string projectName = Path.GetFileNameWithoutExtension(project);
 
+			// dotnet publish refuses a multi-targeted project without -f (NETSDK1129), and a desktop
+			// runtime can only be published for a platform-neutral framework, never net10.0-ios.
+			IReadOnlyList<string> targetFrameworks = DotNetService.GetLiteralTargetFrameworks(project);
+			string? framework = null;
+			if (targetFrameworks.Count > 1)
+			{
+				framework = DotNetService.SelectDesktopPublishFramework(targetFrameworks);
+				if (framework is null)
+				{
+					logger.WriteWarning($"Skipping desktop publish of {projectName}: none of its target frameworks ({string.Join(";", targetFrameworks)}) is platform-neutral");
+					continue;
+				}
+			}
+
 			foreach (string runtime in PublishRuntimes)
 			{
 				string outputDir = Path.Combine(config.OutputPath, $"{projectName}-{runtime}");
@@ -82,6 +96,7 @@ public class ReleaseService(IDotNetService dotNetService, INuGetPublisher nuGetP
 					ProjectPath = project,
 					OutputPath = outputDir,
 					Runtime = runtime,
+					Framework = framework,
 					Configuration = configuration,
 				};
 
