@@ -389,7 +389,13 @@ Only the macOS runner lives in the consumer workflow. Before building, `ios buil
 (and the `ci` iOS auto-run on macOS) selects the Xcode pinned by `IOS_XCODE_VERSION`
 and installs the iOS workload pinned by `IOS_WORKLOAD_VERSION`, the same pins
 `ios package` applies, and fails if the workload can't be installed. With neither
-pin set it builds with the host's toolchain as-is:
+pin set it builds with the host's toolchain as-is.
+
+`IOS_XCODE_VERSION` names one Xcode exactly: `26.0` selects `Xcode_26.0.app` (or
+`Xcode_26.0.0.app`), never `Xcode_26.0.1.app` or a beta, and fails naming what it found
+when no exact match exists. `xcode-select -s` changes the developer directory for the
+whole machine, so `ios build`, `ios package` and the `ci` iOS step record it first and
+put it back when they finish, whether they passed or failed:
 
 ```yaml
 ios-build:

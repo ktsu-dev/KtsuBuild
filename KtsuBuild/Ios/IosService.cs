@@ -60,6 +60,18 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 	private string? installedProfilePath;
 
 	/// <summary>
+	/// The developer directory <c>xcode-select</c> pointed at before <see cref="ProvisionToolchainAsync"/>
+	/// selected the pinned Xcode, or null when nothing was changed. Restored by
+	/// <see cref="RestoreXcodeSelectionAsync"/>.
+	/// </summary>
+	private string? previousDeveloperDirectory;
+
+	/// <summary>
+	/// Gets or sets the directory the pinned Xcode is looked for in. Tests point this elsewhere.
+	/// </summary>
+	internal string ApplicationsDirectory { get; set; } = "/Applications";
+
+	/// <summary>
 	/// Gets or sets the directory the provisioning profile is installed into. Xcode reads
 	/// profiles from <c>~/Library/MobileDevice/Provisioning Profiles</c>; tests point this
 	/// elsewhere so they never write under the user's home.
@@ -112,12 +124,31 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 			return new IosPackageResult { Success = true };
 		}
 
-		// Provision the toolchain, then import the signing material once and archive each head
-		// against it.
-		await ProvisionToolchainAsync(options.XcodeVersion, options.WorkloadVersion, cancellationToken).ConfigureAwait(false);
-		List<string> ipas = await SignAndArchiveHeadsAsync(options, heads, cancellationToken).ConfigureAwait(false);
+		List<string> ipas = await ProvisionAndArchiveHeadsAsync(options, heads, cancellationToken).ConfigureAwait(false);
 
 		return new IosPackageResult { Success = true, IpaPaths = ipas };
+	}
+
+	/// <summary>
+	/// Provisions the toolchain, then imports the signing material once and archives each head
+	/// against it. The Xcode selection is put back afterwards, whether archiving succeeded or
+	/// failed, so a self-hosted Mac is left on the Xcode it had.
+	/// </summary>
+	/// <param name="options">The packaging options.</param>
+	/// <param name="heads">The heads to archive.</param>
+	/// <param name="cancellationToken">A cancellation token.</param>
+	/// <returns>The produced <c>.ipa</c> paths, one per head.</returns>
+	internal async Task<List<string>> ProvisionAndArchiveHeadsAsync(IosPackageOptions options, IReadOnlyList<string> heads, CancellationToken cancellationToken)
+	{
+		try
+		{
+			await ProvisionToolchainAsync(options.XcodeVersion, options.WorkloadVersion, cancellationToken).ConfigureAwait(false);
+			return await SignAndArchiveHeadsAsync(options, heads, cancellationToken).ConfigureAwait(false);
+		}
+		finally
+		{
+			await RestoreXcodeSelectionAsync().ConfigureAwait(false);
+		}
 	}
 
 	/// <summary>
@@ -538,6 +569,8 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 	/// Provisions the iOS toolchain: selects the pinned Xcode (when a version is given)
 	/// and installs the pinned iOS workload via a rollback file (when a version is given).
 	/// Either step is skipped when its pin is empty, leaving the host default in place.
+	/// A caller that provisions has to call <see cref="RestoreXcodeSelectionAsync"/> when it is
+	/// done, because <c>xcode-select -s</c> changes the developer directory for the whole machine.
 	/// </summary>
 	/// <param name="xcodeVersion">The pinned Xcode version, or empty to keep the host default.</param>
 	/// <param name="workloadVersion">The pinned iOS workload version (for example <c>26.2.10233/10.0.100</c>), or empty to skip installation.</param>
@@ -890,32 +923,128 @@ public class IosService(IDotNetService dotNetService, IProcessRunner processRunn
 	{
 		logger.WriteInfo($"Selecting Xcode {xcodeVersion}.");
 
-		// The pinned workload requires an exact Xcode. Match the canonical app path (not a
-		// versioned symlink, which broke xcrun's macOS-SDK lookup in the reference) and
-		// verify a macOS SDK is present before selecting it.
-		const string applications = "/Applications";
+		// The pinned workload requires an exact Xcode, so the pin names one app rather than a
+		// prefix: 26.0 must not pick Xcode_26.0.1.app or a beta. Match the canonical app path (not
+		// a versioned symlink, which broke xcrun's macOS-SDK lookup in the reference) and verify a
+		// macOS SDK is present before selecting it.
+		string applications = ApplicationsDirectory;
+		IReadOnlyList<string> installed = Directory.Exists(applications)
+			? Directory.GetDirectories(applications, "Xcode_*.app")
+			: [];
 		string? developerDir = null;
-		if (Directory.Exists(applications))
+		foreach (string candidate in MatchPinnedXcodes(installed, xcodeVersion))
 		{
-			foreach (string candidate in Directory.GetDirectories(applications, $"Xcode_{xcodeVersion}*.app"))
+			string real = await ReadLinkAsync(candidate, cancellationToken).ConfigureAwait(false);
+			string sdk = Path.Combine(real, "Contents", "Developer", "Platforms", "MacOSX.platform", "Developer", "SDKs", "MacOSX.sdk");
+			if (Directory.Exists(sdk))
 			{
-				string real = await ReadLinkAsync(candidate, cancellationToken).ConfigureAwait(false);
-				string sdk = Path.Combine(real, "Contents", "Developer", "Platforms", "MacOSX.platform", "Developer", "SDKs", "MacOSX.sdk");
-				if (Directory.Exists(sdk))
-				{
-					developerDir = Path.Combine(real, "Contents", "Developer");
-					break;
-				}
+				developerDir = Path.Combine(real, "Contents", "Developer");
+				break;
 			}
 		}
 
 		if (developerDir is null)
 		{
-			throw new InvalidOperationException($"No complete Xcode {xcodeVersion} with a macOS SDK was found under {applications}. The pinned iOS workload requires it.");
+			string[] similar = [.. installed
+				.Select(Path.GetFileName)
+				.OfType<string>()
+				.Where(name => name.StartsWith($"Xcode_{xcodeVersion}", StringComparison.OrdinalIgnoreCase))
+				.OrderBy(name => name, StringComparer.Ordinal)];
+			string found = similar.Length == 0 ? string.Empty : $" Found only {string.Join(", ", similar)}, which the pin does not name exactly.";
+			throw new InvalidOperationException($"No complete Xcode {xcodeVersion} with a macOS SDK was found under {applications}. The pinned iOS workload requires it.{found}");
+		}
+
+		string? previous = await ReadDeveloperDirectoryAsync(cancellationToken).ConfigureAwait(false);
+		if (string.Equals(previous, developerDir, StringComparison.Ordinal))
+		{
+			logger.WriteInfo($"Xcode developer directory is already {developerDir}");
+			return;
 		}
 
 		await RunOrThrowAsync("sudo", $"xcode-select -s \"{developerDir}\"", null, $"Failed to select Xcode developer directory {developerDir}.", cancellationToken).ConfigureAwait(false);
 		logger.WriteInfo($"Selected Xcode developer directory: {developerDir}");
+
+		if (previous is null)
+		{
+			logger.WriteWarning("Could not read the previous Xcode developer directory, so it will not be restored.");
+		}
+		else
+		{
+			// A second selection in the same run keeps the directory the machine started with.
+			previousDeveloperDirectory ??= previous;
+		}
+	}
+
+	/// <summary>
+	/// Picks the Xcode apps a pin names exactly, best first: <c>Xcode_{pin}.app</c>, then for a
+	/// two-part pin <c>Xcode_{pin}.0.app</c>. A patch release, a beta or any other version that
+	/// only starts with the pin is never picked, whatever order the file system lists them in.
+	/// </summary>
+	/// <param name="appDirectories">The <c>Xcode_*.app</c> directories present.</param>
+	/// <param name="pin">The pinned Xcode version, for example <c>26.0</c>.</param>
+	/// <returns>The matching directories, in order of preference.</returns>
+	internal static IReadOnlyList<string> MatchPinnedXcodes(IEnumerable<string> appDirectories, string pin)
+	{
+		Ensure.NotNull(appDirectories);
+		Ensure.NotNull(pin);
+
+		List<string> names = [$"Xcode_{pin}.app"];
+		if (pin.Count(c => c == '.') == 1)
+		{
+			names.Add($"Xcode_{pin}.0.app");
+		}
+
+		return [.. names.SelectMany(name => appDirectories.Where(dir =>
+			string.Equals(Path.GetFileName(dir.TrimEnd('/', Path.DirectorySeparatorChar)), name, StringComparison.OrdinalIgnoreCase)))];
+	}
+
+	/// <summary>
+	/// Points <c>xcode-select</c> back at the developer directory it had before the pinned Xcode
+	/// was selected. Does nothing when no selection was changed. Best-effort, like the signing
+	/// teardown: a failure is logged and never replaces the run's own outcome, and it takes no
+	/// cancellation token because a cancelled run still has to clean up.
+	/// </summary>
+	/// <returns>A task that completes when the restore has been attempted.</returns>
+	public async Task RestoreXcodeSelectionAsync()
+	{
+		string? previous = previousDeveloperDirectory;
+		if (previous is null)
+		{
+			return;
+		}
+
+		previousDeveloperDirectory = null;
+#pragma warning disable CA1031 // Teardown is best-effort: it must not mask the run's own error
+		try
+		{
+			int exitCode = await processRunner.RunWithCallbackAsync(
+				"sudo",
+				$"xcode-select -s \"{previous}\"",
+				null,
+				logger.WriteInfo,
+				logger.WriteError,
+				CancellationToken.None).ConfigureAwait(false);
+			if (exitCode == 0)
+			{
+				logger.WriteInfo($"Restored Xcode developer directory: {previous}");
+			}
+			else
+			{
+				logger.WriteWarning($"Could not restore the Xcode developer directory {previous} (exit code {exitCode}).");
+			}
+		}
+		catch (Exception ex)
+		{
+			logger.WriteWarning($"Could not restore the Xcode developer directory {previous}: {ex.Message}");
+		}
+#pragma warning restore CA1031
+	}
+
+	private async Task<string?> ReadDeveloperDirectoryAsync(CancellationToken cancellationToken)
+	{
+		ProcessResult result = await processRunner.RunAsync("xcode-select", "-p", null, cancellationToken).ConfigureAwait(false);
+		string directory = result.StandardOutput?.Trim() ?? string.Empty;
+		return result.Success && directory.Length > 0 ? directory : null;
 	}
 
 	private async Task<string> ReadLinkAsync(string path, CancellationToken cancellationToken)

@@ -33,6 +33,17 @@ public class IosBuildService(IDotNetService dotNetService, IBuildLogger logger) 
 		toolchain = new IosService(dotNetService, processRunner, logger);
 
 	/// <summary>
+	/// Initializes a new instance of the <see cref="IosBuildService"/> class that provisions
+	/// through the given toolchain. Tests use it to point the toolchain at a fake Applications folder.
+	/// </summary>
+	/// <param name="dotNetService">The .NET SDK service.</param>
+	/// <param name="toolchain">The service that provisions the pinned Xcode and iOS workload.</param>
+	/// <param name="logger">The build logger.</param>
+	internal IosBuildService(IDotNetService dotNetService, IosService toolchain, IBuildLogger logger)
+		: this(dotNetService, logger) =>
+		this.toolchain = toolchain;
+
+	/// <summary>
 	/// The simulator runtime identifier built by default.
 	/// </summary>
 	public const string SimulatorRuntime = "iossimulator-arm64";
@@ -73,8 +84,24 @@ public class IosBuildService(IDotNetService dotNetService, IBuildLogger logger) 
 			return true;
 		}
 
-		await ProvisionToolchainAsync(options, cancellationToken).ConfigureAwait(false);
+		// xcode-select changes the developer directory for the whole machine, so it is put back
+		// afterwards, whether the build passed, failed or threw.
+		try
+		{
+			await ProvisionToolchainAsync(options, cancellationToken).ConfigureAwait(false);
+			return await BuildHeadsAsync(options, heads, runtimes, cancellationToken).ConfigureAwait(false);
+		}
+		finally
+		{
+			if (toolchain is not null)
+			{
+				await toolchain.RestoreXcodeSelectionAsync().ConfigureAwait(false);
+			}
+		}
+	}
 
+	private async Task<bool> BuildHeadsAsync(IosBuildOptions options, IReadOnlyList<string> heads, string[] runtimes, CancellationToken cancellationToken)
+	{
 		foreach (string head in heads)
 		{
 			logger.WriteInfo($"Building iOS head: {head}");

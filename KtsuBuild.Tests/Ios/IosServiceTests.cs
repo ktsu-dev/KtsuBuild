@@ -1184,4 +1184,125 @@ public class IosServiceTests
 		File.WriteAllText(head, "<Project><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-ios</TargetFramework></PropertyGroup></Project>");
 		return head;
 	}
+
+	// Xcode selection (#353): the pin names one Xcode exactly, and the machine-wide selection is
+	// put back afterwards.
+
+	internal const string HostDeveloperDirectory = "/Applications/Xcode_15.4.app/Contents/Developer";
+
+	internal static string CreateFakeXcodes(string root, params string[] names)
+	{
+		string applications = Path.Combine(root, "Applications");
+		foreach (string name in names)
+		{
+			Directory.CreateDirectory(Path.Combine(applications, name, "Contents", "Developer", "Platforms", "MacOSX.platform", "Developer", "SDKs", "MacOSX.sdk"));
+		}
+
+		return applications;
+	}
+
+	// readlink resolves each path to itself, xcode-select -p reports the host's Xcode, and every
+	// sudo xcode-select -s succeeds and is recorded in order.
+	internal static List<string> ArrangeXcodeSelect(IProcessRunner processRunner, string? hostDeveloperDirectory = HostDeveloperDirectory)
+	{
+		List<string> selections = [];
+		processRunner.RunAsync("readlink", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+			.Returns(callInfo => TestHelpers.SuccessResult(callInfo.ArgAt<string>(1)[4..^1]));
+		processRunner.RunAsync("xcode-select", "-p", Arg.Any<string?>(), Arg.Any<CancellationToken>())
+			.Returns(hostDeveloperDirectory is null ? TestHelpers.FailureResult() : TestHelpers.SuccessResult(hostDeveloperDirectory + "\n"));
+		processRunner.RunWithCallbackAsync("sudo", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(callInfo =>
+			{
+				selections.Add(callInfo.ArgAt<string>(1));
+				return 0;
+			});
+		return selections;
+	}
+
+	[TestMethod]
+	[DataRow("26.0", "Xcode_26.0.app,Xcode_26.0.1.app,Xcode_26.1_beta.app", "Xcode_26.0.app")]
+	[DataRow("26.0", "Xcode_26.0.1.app,Xcode_26.0.app", "Xcode_26.0.app")]
+	[DataRow("26.0", "Xcode_26.0.0.app,Xcode_26.0.1.app", "Xcode_26.0.0.app")]
+	[DataRow("26.0", "Xcode_26.0.0.app,Xcode_26.0.app", "Xcode_26.0.app,Xcode_26.0.0.app")]
+	[DataRow("26.1", "Xcode_26.1_beta.app,Xcode_26.10.app", "")]
+	[DataRow("26.0.1", "Xcode_26.0.1.app,Xcode_26.0.app", "Xcode_26.0.1.app")]
+	public void MatchPinnedXcodes_MatchesThePinExactly(string pin, string present, string expected)
+	{
+		ArgumentNullException.ThrowIfNull(present);
+		IEnumerable<string> directories = present.Split(',').Select(name => $"/Applications/{name}");
+
+		IReadOnlyList<string> matched = IosService.MatchPinnedXcodes(directories, pin);
+
+		Assert.AreEqual(expected, string.Join(",", matched.Select(Path.GetFileName)));
+	}
+
+	[TestMethod]
+	public async Task ProvisionToolchainAsync_PatchReleaseAlsoPresent_SelectsTheExactXcode()
+	{
+		List<string> selections = ArrangeXcodeSelect(_processRunner);
+		_service.ApplicationsDirectory = CreateFakeXcodes(_tempDir, "Xcode_26.0.1.app", "Xcode_26.0.app");
+
+		await _service.ProvisionToolchainAsync("26.0", string.Empty, TestContext.CancellationToken).ConfigureAwait(false);
+
+		Assert.HasCount(1, selections);
+		StringAssert.Contains(selections[0], Path.Combine("Xcode_26.0.app", "Contents", "Developer"));
+	}
+
+	[TestMethod]
+	public async Task ProvisionToolchainAsync_OnlyABetaStartsWithThePin_FailsAndNamesIt()
+	{
+		List<string> selections = ArrangeXcodeSelect(_processRunner);
+		_service.ApplicationsDirectory = CreateFakeXcodes(_tempDir, "Xcode_26.1_beta.app");
+
+		InvalidOperationException ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => _service.ProvisionToolchainAsync("26.1", string.Empty, TestContext.CancellationToken)).ConfigureAwait(false);
+
+		StringAssert.Contains(ex.Message, "Xcode_26.1_beta.app");
+		Assert.IsEmpty(selections);
+	}
+
+	[TestMethod]
+	public async Task RestoreXcodeSelectionAsync_AfterSelecting_RestoresTheHostXcodeOnce()
+	{
+		List<string> selections = ArrangeXcodeSelect(_processRunner);
+		_service.ApplicationsDirectory = CreateFakeXcodes(_tempDir, "Xcode_26.0.app");
+
+		await _service.ProvisionToolchainAsync("26.0", string.Empty, TestContext.CancellationToken).ConfigureAwait(false);
+		await _service.RestoreXcodeSelectionAsync().ConfigureAwait(false);
+		await _service.RestoreXcodeSelectionAsync().ConfigureAwait(false);
+
+		Assert.HasCount(2, selections);
+		Assert.AreEqual($"xcode-select -s \"{HostDeveloperDirectory}\"", selections[1]);
+	}
+
+	[TestMethod]
+	public async Task RestoreXcodeSelectionAsync_PinnedXcodeAlreadySelected_ChangesNothing()
+	{
+		_service.ApplicationsDirectory = CreateFakeXcodes(_tempDir, "Xcode_26.0.app");
+		List<string> selections = ArrangeXcodeSelect(_processRunner, Path.Combine(_service.ApplicationsDirectory, "Xcode_26.0.app", "Contents", "Developer"));
+
+		await _service.ProvisionToolchainAsync("26.0", string.Empty, TestContext.CancellationToken).ConfigureAwait(false);
+		await _service.RestoreXcodeSelectionAsync().ConfigureAwait(false);
+
+		Assert.IsEmpty(selections);
+	}
+
+	[TestMethod]
+	public async Task ProvisionAndArchiveHeadsAsync_ArchiveFails_RestoresTheHostXcode()
+	{
+		ArrangeSecurityForTeardown();
+		List<string> selections = ArrangeXcodeSelect(_processRunner);
+		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns(1);
+		IosService service = CreateServiceWithProfilesIn(Path.Combine(_tempDir, "profiles"));
+		service.ApplicationsDirectory = CreateFakeXcodes(_tempDir, "Xcode_26.0.app");
+		IosPackageOptions options = SigningOptions();
+		options.XcodeVersion = "26.0";
+
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => service.ProvisionAndArchiveHeadsAsync(options, [Path.Combine(_tempDir, "MyApp.iOS", "MyApp.iOS.csproj")], TestContext.CancellationToken)).ConfigureAwait(false);
+
+		Assert.HasCount(2, selections);
+		Assert.AreEqual($"xcode-select -s \"{HostDeveloperDirectory}\"", selections[1]);
+	}
 }
