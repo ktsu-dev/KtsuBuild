@@ -39,7 +39,7 @@ public class CommitAnalyzer(IGitService gitService)
 	/// Analyzes the commit range and determines the version type.
 	/// </summary>
 	/// <param name="workingDirectory">The repository directory.</param>
-	/// <param name="range">The commit range to analyze.</param>
+	/// <param name="range">The commit range to analyze: <c>from..to</c>, or a single revision for its whole history.</param>
 	/// <param name="cancellationToken">A cancellation token.</param>
 	/// <returns>A tuple of version type and reason.</returns>
 	public async Task<(VersionType Type, string Reason)> AnalyzeAsync(string workingDirectory, string range, CancellationToken cancellationToken = default)
@@ -110,9 +110,27 @@ public class CommitAnalyzer(IGitService gitService)
 			!BotCommitFilter.IsBotCommit(c) &&
 			!PrPatterns.Any(p => Regex.IsMatch(c.Subject, p, RegexOptions.IgnoreCase, RegexDefaults.MatchTimeout)));
 
+	/// <summary>
+	/// Git's empty tree, which a diff of a whole history starts from.
+	/// </summary>
+	internal const string EmptyTreeHash = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+	/// <summary>
+	/// Turns a commit range into the range its diff covers.
+	/// </summary>
+	/// <param name="range">A <c>from..to</c> range, or a single revision meaning its whole history.</param>
+	/// <returns>The range unchanged, or the single revision diffed against the empty tree.</returns>
+	/// <remarks>
+	/// <c>git log &lt;commit&gt;</c> lists every commit reachable from it, root included, but
+	/// <c>git diff &lt;commit&gt;</c> compares it with the working tree. Diffing against the empty tree
+	/// makes the diff cover the same history the log does.
+	/// </remarks>
+	internal static string ToDiffRange(string range) =>
+		range.Contains("..", StringComparison.Ordinal) ? range : $"{EmptyTreeHash}..{range}";
+
 	private async Task<bool> CheckForApiChangesAsync(string workingDirectory, string range, CancellationToken cancellationToken)
 	{
-		string diff = await gitService.GetDiffAsync(workingDirectory, range, "*.cs", cancellationToken).ConfigureAwait(false);
+		string diff = await gitService.GetDiffAsync(workingDirectory, ToDiffRange(range), "*.cs", cancellationToken).ConfigureAwait(false);
 		if (string.IsNullOrEmpty(diff))
 		{
 			return false;
