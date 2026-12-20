@@ -395,6 +395,32 @@ public class IosBuildServiceTests
 		Assert.Contains(m => m.Contains("26.2.10233/10.0.100", StringComparison.Ordinal), logger.Infos);
 	}
 
+	// xcode-select changes the whole machine's developer directory, so a build that selected the
+	// pinned Xcode puts the previous one back, even when the build throws (#353).
+	[TestMethod]
+	public async Task BuildAsync_XcodePinAndBuildThrows_RestoresTheHostXcode()
+	{
+		IProcessRunner processRunner = Substitute.For<IProcessRunner>();
+		List<string> selections = IosServiceTests.ArrangeXcodeSelect(processRunner);
+		IosService toolchain = new(_dotNetService, processRunner, new MockBuildLogger())
+		{
+			ApplicationsDirectory = IosServiceTests.CreateFakeXcodes(_tempDir, "Xcode_26.0.app"),
+		};
+		IosBuildService service = new(_dotNetService, toolchain, new MockBuildLogger());
+		_dotNetService.GetIosHeads(_tempDir).Returns([Path.Combine(_tempDir, "MyApp.iOS.csproj")]);
+		_dotNetService.BuildIosAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+			.Returns(Task.FromException(new InvalidOperationException("build failed")));
+
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.BuildAsync(new IosBuildOptions
+		{
+			WorkingDirectory = _tempDir,
+			XcodeVersion = "26.0",
+		}, TestContext.CancellationToken)).ConfigureAwait(false);
+
+		Assert.HasCount(2, selections);
+		Assert.AreEqual($"xcode-select -s \"{IosServiceTests.HostDeveloperDirectory}\"", selections[1]);
+	}
+
 	// Creates a head project plus a device .app bundle under bin/{configuration}, optionally
 	// embedding a named native framework binary. Returns the head .csproj path.
 	private string CreateHeadWithDeviceBundle(string name, string? embedFramework, string configuration = "Release")
