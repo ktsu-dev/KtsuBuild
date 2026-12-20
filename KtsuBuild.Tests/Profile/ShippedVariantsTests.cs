@@ -3,6 +3,7 @@
 namespace KtsuBuild.Tests.Profile;
 
 using KtsuBuild.Profile;
+using KtsuBuild.Utilities;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 [TestClass]
@@ -106,6 +107,39 @@ public class ShippedVariantsTests
 		Assert.AreEqual("cli", Labels(ShippedVariants.FromProject(
 			$"""<Sdk Name="ktsu.Sdk" /><Sdk Name="ktsu.Sdk.ConsoleApp" /><Sdk Name="{sdk}" />""")),
 			$"{sdk} does not add a second variant");
+
+	// ktsu.Sdk.Android and ktsu.Sdk.Web set OutputType=Exe and never pack, so a project that declares
+	// one on its own ships an app, not a package (#288). Neither is a desktop platform, so they are
+	// kept out of SdkReferencePatterns.PlatformSuffixes, which also decides which projects get
+	// desktop RID zips at release.
+
+	[TestMethod]
+	[DataRow("ktsu.Sdk.Android")]
+	[DataRow("ktsu.Sdk.Web")]
+	public void FromProject_WithOnlyANonDesktopAppSdk_ReportsAnApp(string sdk) =>
+		Assert.AreEqual("app", Labels(ShippedVariants.FromProject(
+			$"""<Sdk Name="ktsu.Sdk" /><Sdk Name="{sdk}" />""")), $"{sdk} produces an app");
+
+	[TestMethod]
+	[DataRow("ktsu.Sdk.Android/2.28.1")]
+	[DataRow("ktsu.Sdk.Web/2.28.1")]
+	public void FromProject_WithANonDesktopAppSdkOnTheProjectAttribute_ReportsAnApp(string sdk) =>
+		Assert.AreEqual("app", Labels(ShippedVariants.FromProject($"""<Project Sdk="{sdk}">""")));
+
+	[TestMethod]
+	[DataRow("ktsu.Sdk.Android")]
+	[DataRow("ktsu.Sdk.Web")]
+	public void FromProject_WithANonDesktopAppSdkBesideAKindSdk_ReportsOnlyTheKind(string sdk) =>
+		Assert.AreEqual("cli", Labels(ShippedVariants.FromProject(
+			$"""<Sdk Name="ktsu.Sdk" /><Sdk Name="ktsu.Sdk.ConsoleApp" /><Sdk Name="{sdk}" />""")),
+			$"{sdk} does not add a second variant");
+
+	[TestMethod]
+	[DataRow("Android")]
+	[DataRow("Web")]
+	public void NonDesktopAppSdks_AreNotDesktopPlatforms(string suffix) =>
+		// Adding them to PlatformSuffixes would make the release publish desktop RID zips for them.
+		Assert.DoesNotContain(suffix, SdkReferencePatterns.PlatformSuffixes);
 
 	[TestMethod]
 	public void FromProject_WithAPlatformSdkOnTheProjectAttribute_StillReportsAnApp() =>

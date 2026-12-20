@@ -20,7 +20,8 @@ public enum ShippedVariant
 	ConsoleApp,
 
 	/// <summary>
-	/// An application. Declared by <c>ktsu.Sdk.App</c>, a platform SDK on its own, or a literal
+	/// An application. Declared by <c>ktsu.Sdk.App</c>, a platform SDK on its own (including
+	/// <c>ktsu.Sdk.Android</c> and <c>ktsu.Sdk.Web</c>), or a literal
 	/// <c>OutputType</c> of <c>Exe</c> or <c>WinExe</c> on plain <c>ktsu.Sdk</c>.
 	/// </summary>
 	App,
@@ -42,6 +43,18 @@ public static partial class ShippedVariants
 	// Project files come from a remote repository, so matching is bounded rather than left to run for
 	// as long as a pathological input takes.
 	private const int MatchTimeoutMilliseconds = 2000;
+
+	/// <summary>
+	/// ktsu.Sdk suffixes that build an application but not for a desktop platform:
+	/// <c>ktsu.Sdk.Android</c> targets <c>net10.0-android</c> and <c>ktsu.Sdk.Web</c> is delivered as a
+	/// container image or a published directory. Both set <c>OutputType</c> to <c>Exe</c> and never pack.
+	/// </summary>
+	/// <remarks>
+	/// Kept here rather than in <see cref="SdkReferencePatterns.PlatformSuffixes"/>, whose pattern also
+	/// decides which projects the release publishes desktop RID zips for; an Android or web head
+	/// published for <c>win-x64</c> would abort the release (#210).
+	/// </remarks>
+	private static readonly string[] NonDesktopAppSuffixes = ["Android", "Web"];
 
 	/// <summary>
 	/// Determines whether a project is part of what the repository ships.
@@ -100,7 +113,7 @@ public static partial class ShippedVariants
 			{
 				variants.Add(ShippedVariant.Tool);
 			}
-			else if (SdkReferencePatterns.PlatformSuffixes.Contains(variant, StringComparer.OrdinalIgnoreCase))
+			else if (DeclaresAppPlatform(variant))
 			{
 				declaresPlatform = true;
 			}
@@ -131,6 +144,14 @@ public static partial class ShippedVariants
 
 		return Order(variants);
 	}
+
+	/// <summary>
+	/// Determines whether an SDK suffix names a platform the project builds an app for: a desktop
+	/// platform, or one of <see cref="NonDesktopAppSuffixes"/>.
+	/// </summary>
+	private static bool DeclaresAppPlatform(string variant) =>
+		SdkReferencePatterns.PlatformSuffixes.Contains(variant, StringComparer.OrdinalIgnoreCase)
+		|| NonDesktopAppSuffixes.Contains(variant, StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// Combines the variants found across a repository's projects.

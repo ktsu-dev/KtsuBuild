@@ -371,7 +371,7 @@ The **Ships** column says what each repository produces, read from the SDK its p
 |-------|-------------|---------|
 | `lib` | plain `ktsu.Sdk`, unless the project sets `<IsPackable>false</IsPackable>` | A NuGet package other projects reference |
 | `cli` | `ktsu.Sdk.ConsoleApp` | A command line program |
-| `app` | `ktsu.Sdk.App`, a platform SDK with no kind SDK, or plain `ktsu.Sdk` with a literal `<OutputType>` of `Exe` or `WinExe` | An application the release publishes as per-platform zips |
+| `app` | `ktsu.Sdk.App`, a platform SDK with no kind SDK (`ktsu.Sdk.Windows`, `Linux`, `macOS`, `iOS`, `Android` or `Web`), or plain `ktsu.Sdk` with a literal `<OutputType>` of `Exe` or `WinExe` | An application. The release publishes the desktop ones as per-platform zips |
 | `tool` | `ktsu.Sdk.Tool` | A .NET tool installed with `dotnet tool install` |
 
 A repository can ship several at once. Test, benchmark, sample, example, and demo projects are
