@@ -65,10 +65,14 @@ public class VersionCalculator(IGitService gitService, IBuildLogger logger)
 			? firstCommit
 			: await gitService.GetTagCommitHashAsync(workingDirectory, lastTag, cancellationToken).ConfigureAwait(false);
 
+		// With no release tag to start from, the range is the whole history up to the commit. A
+		// firstCommit..commit range would leave the root commit out, so a new repository's single
+		// commit was analysed as no commits at all and its first push never released (#352).
+		bool analyseWholeHistory = lastTagCommit is null || usingFallbackTag;
 		lastTagCommit ??= firstCommit;
 
 		// Define commit range
-		string commitRange = $"{lastTagCommit}..{commitHash}";
+		string commitRange = analyseWholeHistory ? commitHash : $"{lastTagCommit}..{commitHash}";
 		logger.WriteInfo($"Analyzing commit range: {commitRange}");
 
 		// Determine increment type

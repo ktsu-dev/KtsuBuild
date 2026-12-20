@@ -246,6 +246,87 @@ public class GitServiceTests
 		}
 	}
 
+	// Against a real repository with no tags: a firstCommit..HEAD range leaves the root commit out, so a
+	// new repository's single commit was analysed as no commits and never released (#352).
+
+	[TestMethod]
+	public async Task GetVersionInfoAsync_RealRepository_SingleCommitNoTags_ReleasesInitialVersion()
+	{
+		string repo = Path.Combine(Path.GetTempPath(), $"ktsubuild-root-{Guid.NewGuid():N}");
+		Directory.CreateDirectory(repo);
+
+		try
+		{
+			ProcessRunner runner = new();
+			await CommitAsync(runner, repo, "Initial commit").ConfigureAwait(false);
+
+			VersionInfo version = await GetRealVersionInfoAsync(runner, repo).ConfigureAwait(false);
+
+			Assert.AreNotEqual(VersionType.Skip, version.VersionIncrement, version.IncrementReason);
+			Assert.AreEqual("1.0.0", version.Version);
+		}
+		finally
+		{
+			DeleteDirectory(repo);
+		}
+	}
+
+	[TestMethod]
+	public async Task GetVersionInfoAsync_RealRepository_NoTags_SeesRootCommitMarker()
+	{
+		string repo = Path.Combine(Path.GetTempPath(), $"ktsubuild-root-{Guid.NewGuid():N}");
+		Directory.CreateDirectory(repo);
+
+		try
+		{
+			ProcessRunner runner = new();
+			await CommitAsync(runner, repo, "Init [major]").ConfigureAwait(false);
+			await CommitAsync(runner, repo, "fix").ConfigureAwait(false);
+
+			VersionInfo version = await GetRealVersionInfoAsync(runner, repo).ConfigureAwait(false);
+
+			Assert.AreEqual(VersionType.Major, version.VersionIncrement, version.IncrementReason);
+		}
+		finally
+		{
+			DeleteDirectory(repo);
+		}
+	}
+
+	[TestMethod]
+	public async Task GetVersionInfoAsync_RealRepository_NoTags_SeesRootCommitApiChange()
+	{
+		string repo = Path.Combine(Path.GetTempPath(), $"ktsubuild-root-{Guid.NewGuid():N}");
+		Directory.CreateDirectory(repo);
+
+		try
+		{
+			ProcessRunner runner = new();
+			await RunGitAsync(runner, repo, "init", "-q").ConfigureAwait(false);
+			await File.WriteAllTextAsync(Path.Combine(repo, "Widget.cs"), "public class Widget\n{\n}\n").ConfigureAwait(false);
+			await RunGitAsync(runner, repo, "add", "Widget.cs").ConfigureAwait(false);
+			await CommitAsync(runner, repo, "Add Widget").ConfigureAwait(false);
+			await File.WriteAllTextAsync(Path.Combine(repo, "README.md"), "# Widget\n").ConfigureAwait(false);
+			await RunGitAsync(runner, repo, "add", "README.md").ConfigureAwait(false);
+			await CommitAsync(runner, repo, "Describe Widget").ConfigureAwait(false);
+
+			VersionInfo version = await GetRealVersionInfoAsync(runner, repo).ConfigureAwait(false);
+
+			Assert.AreEqual(VersionType.Minor, version.VersionIncrement, version.IncrementReason);
+		}
+		finally
+		{
+			DeleteDirectory(repo);
+		}
+	}
+
+	private static async Task<VersionInfo> GetRealVersionInfoAsync(ProcessRunner runner, string repo)
+	{
+		GitService service = new(runner, new MockBuildLogger());
+		string head = await service.GetCurrentCommitHashAsync(repo).ConfigureAwait(false);
+		return await new VersionCalculator(service, new MockBuildLogger()).GetVersionInfoAsync(repo, head).ConfigureAwait(false);
+	}
+
 	private static Task CommitAsync(ProcessRunner runner, string repo, string message) =>
 		Directory.Exists(Path.Combine(repo, ".git"))
 			? RunGitAsync(runner, repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", message)

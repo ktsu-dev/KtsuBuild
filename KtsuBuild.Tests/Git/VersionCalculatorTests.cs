@@ -62,6 +62,31 @@ public class VersionCalculatorTests
 		Assert.AreEqual("1.0.0", result.Version);
 	}
 
+	// firstCommit..HEAD leaves the root commit out (#352), so with no tags the commits and the diff
+	// have to cover the whole history.
+	[TestMethod]
+	public async Task GetVersionInfoAsync_NoTags_AnalysesWholeHistoryIncludingRoot()
+	{
+		SetupGitServiceForVersion(null, ["Initial commit"]);
+
+		VersionInfo result = await _calculator.GetVersionInfoAsync("/repo", "abc123").ConfigureAwait(false);
+
+		Assert.AreEqual("abc123", result.CommitRange);
+		await _gitService.Received().GetCommitsAsync("/repo", "abc123", Arg.Any<CancellationToken>()).ConfigureAwait(false);
+		await _gitService.Received().GetDiffAsync("/repo", $"{CommitAnalyzer.EmptyTreeHash}..abc123", Arg.Any<string?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task GetVersionInfoAsync_WithTag_AnalysesFromTagCommit()
+	{
+		SetupGitServiceForVersion("v1.2.0", ["fix"]);
+
+		VersionInfo result = await _calculator.GetVersionInfoAsync("/repo", "abc123").ConfigureAwait(false);
+
+		Assert.AreEqual("aaa111..abc123", result.CommitRange);
+		await _gitService.Received().GetDiffAsync("/repo", "aaa111..abc123", Arg.Any<string?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
 	[TestMethod]
 	[DataRow("New feature [minor]", "1.0.0", "1.0.0")]
 	[DataRow("Breaking change [major]", "1.0.0", "1.0.0")]
