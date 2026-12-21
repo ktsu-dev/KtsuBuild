@@ -1,10 +1,7 @@
-## v2.25.5 (patch)
+## v2.25.6-pre.1 (prerelease)
 
-Changes since v2.25.4:
+Changes since v2.25.5:
 
-- Move the platform-suffix check out of FromProject (Claude)
-- [patch] Report ktsu.Sdk.Android and ktsu.Sdk.Web projects as apps in the Ships column (Claude)
-- Select the pinned Xcode exactly and restore the previous one afterwards [patch] (Claude)
-- Analyse the root commit when a repository has no version tags [patch] (Claude)
-- Publish a multi-targeted executable for its neutral framework [patch] (Claude)
+- Bump YamlDotNet from 18.1.1 to 18.1.2 (dependabot[bot])
+- Bump the ktsu group with 2 updates (dependabot[bot])
 
