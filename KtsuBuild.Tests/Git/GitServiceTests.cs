@@ -687,6 +687,37 @@ public class GitServiceTests
 			() => _service.CreateAndPushTagAsync("/repo", "v1.0.0", "abc123", "Release")).ConfigureAwait(false);
 	}
 
+	// DeleteTagAsync
+
+	[TestMethod]
+	public async Task DeleteTagAsync_Success_DeletesRemoteThenLocalTag()
+	{
+		_processRunner.RunAsync("git", Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+			.Returns(TestHelpers.SuccessResult());
+
+		await _service.DeleteTagAsync("/repo", "v1.0.0").ConfigureAwait(false);
+
+		Received.InOrder(() =>
+		{
+			_processRunner.RunAsync("git", "push origin --delete \"refs/tags/v1.0.0\"", "/repo", Arg.Any<CancellationToken>());
+			_processRunner.RunAsync("git", "tag -d \"v1.0.0\"", "/repo", Arg.Any<CancellationToken>());
+		});
+	}
+
+	[TestMethod]
+	public async Task DeleteTagAsync_RemoteDeleteFails_ThrowsAndKeepsLocalTag()
+	{
+		_processRunner.RunAsync("git", ArgMatch.NotNull<string>(a => a.StartsWith("push")), Arg.Any<string>(), Arg.Any<CancellationToken>())
+			.Returns(TestHelpers.FailureResult("push error"));
+
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => _service.DeleteTagAsync("/repo", "v1.0.0")).ConfigureAwait(false);
+
+		await _processRunner.DidNotReceive().RunAsync("git",
+			ArgMatch.NotNull<string>(a => a.StartsWith("tag")),
+			Arg.Any<string>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
 	// StageFilesAsync
 
 	[TestMethod]

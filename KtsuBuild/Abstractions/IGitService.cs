@@ -107,6 +107,14 @@ public interface IGitService
 	public Task CreateAndPushTagAsync(string workingDirectory, string tagName, string commitHash, string message, CancellationToken cancellationToken = default);
 
 	/// <summary>
+	/// Deletes a tag from the origin remote and from the local repository.
+	/// </summary>
+	/// <param name="workingDirectory">The repository directory.</param>
+	/// <param name="tagName">The tag name.</param>
+	/// <param name="cancellationToken">A cancellation token.</param>
+	public Task DeleteTagAsync(string workingDirectory, string tagName, CancellationToken cancellationToken = default);
+
+	/// <summary>
 	/// Stages files for commit.
 	/// </summary>
 	/// <param name="workingDirectory">The repository directory.</param>

@@ -221,6 +221,27 @@ public class GitService(IProcessRunner processRunner, IBuildLogger logger) : IGi
 	}
 
 	/// <inheritdoc/>
+	public async Task DeleteTagAsync(string workingDirectory, string tagName, CancellationToken cancellationToken = default)
+	{
+		Ensure.NotNull(workingDirectory);
+		Ensure.NotNull(tagName);
+
+		// The remote first: a tag left on origin is what a rerun cannot recover from, while a local one
+		// disappears with the checkout.
+		ProcessResult pushResult = await processRunner.RunAsync("git", $"push origin --delete \"refs/tags/{tagName}\"", workingDirectory, cancellationToken).ConfigureAwait(false);
+		if (!pushResult.Success)
+		{
+			throw new InvalidOperationException($"Failed to delete tag {tagName} from origin: {pushResult.StandardError}");
+		}
+
+		ProcessResult localResult = await processRunner.RunAsync("git", $"tag -d \"{tagName}\"", workingDirectory, cancellationToken).ConfigureAwait(false);
+		if (!localResult.Success)
+		{
+			throw new InvalidOperationException($"Failed to delete local tag {tagName}: {localResult.StandardError}");
+		}
+	}
+
+	/// <inheritdoc/>
 	public async Task StageFilesAsync(string workingDirectory, IEnumerable<string> files, CancellationToken cancellationToken = default)
 	{
 		Ensure.NotNull(workingDirectory);
