@@ -37,7 +37,7 @@ public class CiReleaseDecisionTests
 
 	// The whole point of the split. A run that suppresses its own release must still tell later
 	// jobs that a release is warranted, because a later job is the one that performs it. If this
-	// ever becomes false, the winget and security jobs stop running and report nothing.
+	// ever becomes false, the security job stops running and report nothing.
 	[TestMethod]
 	public void SuppressingTheReleaseDoesNotChangeWhatLaterJobsAreTold()
 	{

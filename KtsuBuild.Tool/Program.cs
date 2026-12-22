@@ -35,7 +35,6 @@ internal sealed class Program
 		AddVersionCommand(rootCommand, processRunner, logger);
 		AddTestCommand(rootCommand, processRunner, logger);
 		AddMetadataCommand(rootCommand, processRunner, logger);
-		AddWingetCommand(rootCommand, processRunner, logger);
 		AddIosCommand(rootCommand, processRunner, logger);
 		AddProfileCommand(rootCommand, processRunner, logger);
 
@@ -358,90 +357,6 @@ internal sealed class Program
 		});
 
 		rootCommand.Subcommands.Add(metadataCommand);
-	}
-
-	internal static void AddWingetCommand(RootCommand rootCommand, IProcessRunner processRunner, IBuildLogger logger)
-	{
-		WingetCommand wingetCommand = new();
-
-		// Generate subcommand
-		Command generateCommand = wingetCommand.Subcommands.First(c => c.Name == "generate");
-		Option<string> versionOption = (Option<string>)generateCommand.Options.First(o => o.Aliases.Contains("-V"));
-		Option<string?> repoOption = (Option<string?>)generateCommand.Options.First(o => o.Aliases.Contains("-r"));
-		Option<string?> packageIdOption = (Option<string?>)generateCommand.Options.First(o => o.Aliases.Contains("-p"));
-		Option<string?> stagingOption = (Option<string?>)generateCommand.Options.First(o => o.Aliases.Contains("-s"));
-
-		generateCommand.SetAction(async (parseResult, ct) =>
-		{
-			string workspace = parseResult.GetValue(GlobalOptions.Workspace)!;
-			bool verbose = parseResult.GetValue(GlobalOptions.Verbose);
-			string version = parseResult.GetValue(versionOption)!;
-			string? repo = parseResult.GetValue(repoOption);
-			string? packageId = parseResult.GetValue(packageIdOption);
-			string? staging = parseResult.GetValue(stagingOption);
-
-			logger.VerboseEnabled = verbose;
-			logger.WriteStepHeader("Generating Winget Manifests");
-
-			KtsuBuild.Winget.WingetService wingetService = new(processRunner, logger);
-
-#pragma warning disable CA1031 // Top-level command handler must catch all exceptions
-			try
-			{
-				KtsuBuild.Winget.WingetOptions options = new()
-				{
-					Version = version,
-					GitHubRepo = repo,
-					PackageId = packageId,
-					RootDirectory = workspace,
-					OutputDirectory = Path.Combine(workspace, "winget"),
-					StagingDirectory = staging ?? Path.Combine(workspace, "staging"),
-				};
-
-				KtsuBuild.Winget.WingetManifestResult result = await wingetService.GenerateManifestsAsync(options, ct).ConfigureAwait(false);
-
-				return WingetCommand.ReportGenerateResult(result, logger);
-			}
-			catch (Exception ex)
-			{
-				logger.WriteError($"Failed to generate manifests: {ex.Message}");
-				return 1;
-			}
-#pragma warning restore CA1031
-		});
-
-		// Upload subcommand
-		Command uploadCommand = wingetCommand.Subcommands.First(c => c.Name == "upload");
-		Option<string> uploadVersionOption = (Option<string>)uploadCommand.Options.First(o => o.Aliases.Contains("-V"));
-
-		uploadCommand.SetAction(async (parseResult, ct) =>
-		{
-			string workspace = parseResult.GetValue(GlobalOptions.Workspace)!;
-			bool verbose = parseResult.GetValue(GlobalOptions.Verbose);
-			string version = parseResult.GetValue(uploadVersionOption)!;
-
-			logger.VerboseEnabled = verbose;
-
-			KtsuBuild.Winget.WingetService wingetService = new(processRunner, logger);
-
-#pragma warning disable CA1031 // Top-level command handler must catch all exceptions
-			try
-			{
-				string manifestDir = Path.Combine(workspace, "winget");
-				await wingetService.UploadManifestsAsync(version, manifestDir, workspace, ct).ConfigureAwait(false);
-
-				logger.WriteSuccess("Manifests uploaded!");
-				return 0;
-			}
-			catch (Exception ex)
-			{
-				logger.WriteError($"Failed to upload manifests: {ex.Message}");
-				return 1;
-			}
-#pragma warning restore CA1031
-		});
-
-		rootCommand.Subcommands.Add(wingetCommand);
 	}
 
 	private static void AddIosCommand(RootCommand rootCommand, IProcessRunner processRunner, IBuildLogger logger)

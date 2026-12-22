@@ -38,8 +38,7 @@ public class DotNetService(IProcessRunner processRunner, IBuildLogger logger, st
 	private static readonly Regex OutputTypeWinExeRegex = new(SdkReferencePatterns.OutputTypeWinExe, RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 	// Matches every executable ktsu.Sdk suffix, in both the single-attribute form
 	// (<Project Sdk="ktsu.Sdk.App/1.0.0">) and the multi-element form (<Sdk Name="ktsu.Sdk.App" />)
-	// that ktsu.Sdk.* projects actually use. SdkReferencePatterns holds the suffix list, shared
-	// with Winget.ProjectDetector so the two classifications cannot drift apart.
+	// that ktsu.Sdk.* projects actually use. SdkReferencePatterns holds the suffix list.
 	private static readonly Regex SdkExecutableRegex = new(SdkReferencePatterns.ExecutableSdk, RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 	private static readonly Regex SdkIosRegex = new(SdkReferencePatterns.IosSdk, RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 	private static readonly Regex NeutralNetFrameworkRegex = new(@"^net(\d+)\.(\d+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexDefaults.MatchTimeout);

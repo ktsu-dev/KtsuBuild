@@ -509,29 +509,13 @@ public class ReleaseServiceTests
 			Arg.Any<PublishOptions>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
 	}
 
-	[TestMethod]
-	public async Task ExecuteReleaseAsync_GeneratesHashesFile_ForZipArchives()
-	{
-		string projPath = await WriteProjectAsync("app", "app.csproj").ConfigureAwait(false);
-		StubExecutableProject(projPath);
-		PublishWrites("app.exe");
-		BuildConfiguration config = CreateDefaultConfig();
-
-		await _service.ExecuteReleaseAsync(config, _tempDir, "Release").ConfigureAwait(false);
-
-		string hashesPath = Path.Combine(config.StagingPath, "hashes.txt");
-		Assert.IsTrue(File.Exists(hashesPath), "hashes.txt should be created");
-		string content = await File.ReadAllTextAsync(hashesPath).ConfigureAwait(false);
-		Assert.IsTrue(content.Contains("app-1.0.0-win-x64.zip="), "Should contain filename=hash entry");
-	}
-
 	// staging/ and output/ are fixed paths under the workspace. A second release in a reused checkout
 	// (a local run, or a self-hosted runner) found the previous version's files still there, and
-	// everything after pack globs staging/: the old packages were pushed again, the old zips were
-	// hashed into hashes.txt for winget, and both were attached to the new GitHub release.
+	// everything after pack globs staging/: the old packages were pushed again, and both they and the
+	// old zips were attached to the new GitHub release.
 
 	[TestMethod]
-	public async Task ExecuteReleaseAsync_InAReusedWorkspace_PublishesHashesAndUploadsOnlyTheCurrentVersion()
+	public async Task ExecuteReleaseAsync_InAReusedWorkspace_PublishesAndUploadsOnlyTheCurrentVersion()
 	{
 		BuildConfiguration config = CreateDefaultConfig();
 		config.Version = "1.2.4";
@@ -570,10 +554,8 @@ public class ReleaseServiceTests
 		CollectionAssert.DoesNotContain(stagedWhenReleased, "Foo.1.2.3.nupkg");
 		CollectionAssert.DoesNotContain(stagedWhenReleased, "Foo-1.2.3-win-x64.zip");
 		CollectionAssert.Contains(stagedWhenReleased, "Foo-1.2.4-win-x64.zip");
-
-		string hashes = await File.ReadAllTextAsync(Path.Combine(config.StagingPath, "hashes.txt"), TestContext.CancellationToken).ConfigureAwait(false);
-		Assert.DoesNotContain("1.2.3", hashes);
-		Assert.Contains("Foo-1.2.4-win-x64.zip=", hashes);
+		// hashes.txt existed only for the retired winget manifests, and no release published it.
+		CollectionAssert.DoesNotContain(stagedWhenReleased, "hashes.txt");
 	}
 
 	[TestMethod]

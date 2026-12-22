@@ -17,8 +17,7 @@
 - **License Generation**: Generates LICENSE.md and COPYRIGHT.md from embedded templates
 - **Multi-Platform Publishing**: Build and publish for Windows, Linux, and macOS (x64, x86, arm64)
 - **NuGet Publishing**: Publish to NuGet.org, GitHub Packages, and custom feeds
-- **GitHub Releases**: Create releases with assets, SHA256 hashes, and release notes
-- **Winget Manifests**: Generate Windows Package Manager manifests with auto-detection
+- **GitHub Releases**: Create releases with assets and release notes
 - **Organization Profiles**: Generate a GitHub profile README listing every repository with version, activity, and build status badges
 
 ## Usage
@@ -320,35 +319,6 @@ Generate CHANGELOG.md from git history.
 ktsubuild metadata changelog [options]
 ```
 
-### `winget`
-
-Windows Package Manager manifest commands.
-
-#### `winget generate`
-
-Generate Winget manifests for a version.
-
-```bash
-ktsubuild winget generate --version <version> [options]
-```
-
-**Options:**
-- `--version`, `-V`: The version to generate manifests for (required)
-- `--repo`, `-r`: The GitHub repository (owner/repo)
-- `--package-id`, `-p`: The package identifier
-- `--staging`, `-s`: The staging directory with hashes.txt
-
-#### `winget upload`
-
-Upload manifests to a GitHub release.
-
-```bash
-ktsubuild winget upload --version <version> [options]
-```
-
-**Options:**
-- `--version`, `-V`: The version to upload manifests for (required)
-
 ### `profile`
 
 Organization profile generation.
@@ -610,9 +580,6 @@ ktsubuild build
 
 # Update metadata files only
 ktsubuild metadata update --no-commit
-
-# Generate winget manifests
-ktsubuild winget generate --version 1.0.0
 ```
 
 ## Architecture
