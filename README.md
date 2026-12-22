@@ -19,6 +19,7 @@
 - **NuGet Publishing**: Publish to NuGet.org, GitHub Packages, and custom feeds
 - **GitHub Releases**: Create releases with assets, SHA256 hashes, and release notes
 - **Winget Manifests**: Generate Windows Package Manager manifests with auto-detection
+- **iOS**: Unsigned simulator and device validation builds, signed `.ipa` archives, and TestFlight upload for `net*-ios` heads, on macOS
 - **Organization Profiles**: Generate a GitHub profile README listing every repository with version, activity, and build status badges
 
 ## Usage
@@ -90,11 +91,19 @@ ktsubuild ci [options]
 4. Restores NuGet packages
 5. Builds the solution
 6. Runs tests with coverage
-7. Packs NuGet packages (if ShouldRelease)
-8. Publishes executables for all platforms (if ShouldRelease)
-9. Generates SHA256 hashes for all artifacts
-10. Publishes NuGet packages to configured feeds (if ShouldRelease)
-11. Creates a GitHub release with assets (if ShouldRelease)
+7. Validates iOS heads, if the workspace has any (see below)
+8. Packs NuGet packages (if ShouldRelease)
+9. Publishes executables for all platforms (if ShouldRelease)
+10. Generates SHA256 hashes for all artifacts
+11. Publishes NuGet packages to configured feeds (if ShouldRelease)
+12. Creates a GitHub release with assets (if ShouldRelease)
+
+**iOS validation:** when the workspace has an iOS head, `ci` builds it unsigned for the
+simulator and the device, the same build [`ios build`](#ios-build) performs, so a consumer with
+an iOS head needs no separate invocation in its `ci` job. iOS builds only on macOS: on any other
+host `ci` logs how many heads it found and skips the step, and the real build runs on a macOS
+`ci` job. A workspace with no iOS head skips it silently. `ci` never signs: the signed path is
+[`ios package`](#ios-package) and [`ios upload`](#ios-upload), which a workflow calls explicitly.
 
 `--no-test` and `--no-release` exist so a workflow can split the pipeline across jobs without
 losing the parts that only `ci` performs: the metadata update and commit, the repository topics,
@@ -349,6 +358,95 @@ ktsubuild winget upload --version <version> [options]
 **Options:**
 - `--version`, `-V`: The version to upload manifests for (required)
 
+### `ios`
+
+Build, sign and deliver iOS heads. An iOS head is an executable project with a `net*-ios` target
+framework, including one that also targets `net10.0`, or one whose framework comes from
+`ktsu.Sdk.iOS`. Every subcommand auto-detects the heads in the workspace unless `--project` names
+one.
+
+iOS builds run only on macOS. On any other host `ios build` logs a skip and exits 0, so it is safe
+to call unconditionally. `ios package` and `ios upload` do nothing and exit 0 unless
+`IOS_SIGNING_AVAILABLE` is `true`, so forks and contributors without the signing secrets still get
+a green run.
+
+`--dry-run` on any of the three reports what would happen and exits 0: the detected heads, the
+target framework, the version and build number, the archives to upload, and whether signing and the
+App Store Connect key are configured. It runs on any host, starts no `security`, `dotnet build`,
+`dotnet publish` or `xcrun` process, and logs only whether each secret is set.
+
+Every subcommand takes the global `--workspace`, `--configuration` and `--verbose`, and `--dry-run`.
+
+#### `ios build`
+
+Build each iOS head unsigned for `iossimulator-arm64` and `ios-arm64`, and check that the device
+`.app` bundle was produced. This is the pull-request validation path, and it needs no secrets.
+
+```bash
+ktsubuild ios build [options]
+```
+
+**Options:**
+- `--workspace`, `--configuration`, `--verbose`, `--dry-run`: As above
+- `--project`, `-p`: Path to one iOS head to build. Defaults to every iOS head in the workspace
+- `--runtime`, `-r`: One runtime identifier to build, for example `ios-arm64`. Defaults to both
+  `iossimulator-arm64` and `ios-arm64`
+- `--require-framework`: Fail the device build when the named native framework, for example
+  `libSkiaSharp`, is not embedded in the `.app` bundle. May be repeated. This catches a missing
+  native asset in CI rather than as a launch crash on a device
+
+Before building, it selects the Xcode pinned by `IOS_XCODE_VERSION` and installs the iOS workload
+pinned by `IOS_WORKLOAD_VERSION`, and fails if the workload can't be installed. With neither pin set
+it builds with the host's toolchain as it is. See [iOS toolchain pins](#ios-toolchain-pins).
+
+#### `ios package`
+
+Produce a signed `.ipa` for each iOS head. This is the release path.
+
+```bash
+ktsubuild ios package [options]
+```
+
+**Options:**
+- `--workspace`, `--configuration`, `--verbose`, `--dry-run`: As above
+- `--project`, `-p`: Path to one iOS head to package. Defaults to every iOS head in the workspace
+- `--runtime`, `-r`: The device runtime identifier to archive for. Defaults to `ios-arm64`
+- `--framework`, `-f`: The iOS target framework to archive, for example `net10.0-ios`. Defaults
+  to the one in the head's project file
+- `--version`, `-V`: The marketing version stamped into `CFBundleShortVersionString`. Must be one
+  to three period-separated integers, because App Store Connect rejects a prerelease such as
+  `1.4.3-pre.1`. Defaults to the numeric core of KtsuBuild's computed version
+- `--build-number`, `-b`: The build number stamped into `CFBundleVersion`. Defaults to
+  `GITHUB_RUN_NUMBER`, then `1`
+- `--bundle-id`: The bundle identifier to archive under, passed to MSBuild as `ApplicationId`.
+  Defaults to the head's own `ApplicationId`
+
+With signing available, it applies the [toolchain pins](#ios-toolchain-pins), stamps the version
+and build number into each head's `Info.plist`, imports the distribution certificate into a
+temporary keychain, installs the provisioning profile, and runs `dotnet publish` to archive the
+`.ipa`. Afterwards, whether archiving passed or failed, it restores the previous default keychain
+and deletes the temporary keychain and the profile, so a self-hosted Mac or a local run is left as
+it was.
+
+#### `ios upload`
+
+Upload the signed `.ipa` to TestFlight with `xcrun altool`.
+
+```bash
+ktsubuild ios upload [options]
+```
+
+**Options:**
+- `--workspace`, `--configuration`, `--verbose`, `--dry-run`: As above
+- `--project`, `-p`: Path to one iOS head whose `.ipa` to upload. Defaults to every iOS head in the
+  workspace
+- `--ipa`, `-i`: Path to one `.ipa` to upload. Defaults to searching each head's `bin` directory;
+  finding none fails the command, naming each directory searched
+
+It reuses the `.ipa` that `ios package` produced in the same workspace, so it runs on the same
+runner after the package step. `altool` has returned 0 on an App Store Connect validation failure,
+so the command also checks `altool`'s output for an error and fails on one.
+
 ### `profile`
 
 Organization profile generation.
@@ -508,6 +606,41 @@ KtsuBuild reads these environment variables when running in CI/CD:
 | `GITHUB_REPOSITORY` | Repository in owner/repo format |
 | `EXPECTED_OWNER` | Expected owner for official builds |
 
+### iOS Signing and Upload
+
+[`ios package`](#ios-package) and [`ios upload`](#ios-upload) read these. Every one but
+`IOS_SIGNING_AVAILABLE` carries a secret, and none of them is ever logged: the only one that
+surfaces in output is whether signing is available, as a boolean. Keep them in a protected GitHub
+environment, such as the `ios-release` environment in the [example](#ios-jobs-github-actions).
+
+| Variable | Description |
+|----------|-------------|
+| `IOS_SIGNING_AVAILABLE` | `true` turns the signing and upload path on. Anything else makes `ios package` and `ios upload` do nothing and exit 0 |
+| `IOS_CODESIGN_KEY` | Common name of the distribution certificate (`CodesignKey`) |
+| `IOS_PROVISION_NAME` | Name of the provisioning profile (`CodesignProvision`) |
+| `IOS_CERT_P12_BASE64` | The distribution certificate, as a base64 `.p12` |
+| `IOS_CERT_P12_PASSWORD` | Password for the `.p12` |
+| `IOS_KEYCHAIN_PASSWORD` | Password for the temporary signing keychain |
+| `IOS_PROVISIONING_PROFILE_BASE64` | The provisioning profile, as a base64 `.mobileprovision` |
+| `APP_STORE_CONNECT_KEY_BASE64` | The App Store Connect API key, as a base64 `.p8` |
+| `APP_STORE_CONNECT_KEY_ID` | The API key's identifier (`altool --apiKey`) |
+| `APP_STORE_CONNECT_ISSUER_ID` | The API key's issuer identifier (`altool --apiIssuer`) |
+
+### iOS Toolchain Pins
+
+`ios build`, `ios package` and the `ci` iOS step all read these. Both are optional and neither is a
+secret.
+
+| Variable | Description |
+|----------|-------------|
+| `IOS_XCODE_VERSION` | The Xcode to select, for example `26.3`. It names one Xcode exactly: `26.0` selects `Xcode_26.0.app` or `Xcode_26.0.0.app`, never `Xcode_26.0.1.app` or a beta, and fails naming what it found when none matches. The previous selection is put back afterwards, pass or fail |
+| `IOS_WORKLOAD_VERSION` | The iOS workload rollback entry to install, for example `26.2.10233/10.0.100` |
+
+These pins need bumping from time to time. Hosted macOS runners drop old Xcode versions, and a new
+.NET SDK can need a newer workload, so a pin that worked for months can start failing the build
+without any change in the repository. When it does, move the pin to a version the runner image
+offers.
+
 ## Build Configuration
 
 The build system automatically determines:
@@ -592,6 +725,61 @@ jobs:
 
           & dotnet run --project "${{ runner.temp }}/KtsuBuild/KtsuBuild.CLI" -- @args
 ```
+
+### iOS Jobs (GitHub Actions)
+
+A repository with an iOS head adds a macOS job that validates every pull request unsigned, and a
+release job that signs, archives and uploads to TestFlight on an `ios-v*` tag. The release job runs
+under a protected `ios-release` environment that holds the signing secrets. Both no-op where they
+should: `ios build` off macOS, and `ios package` and `ios upload` without `IOS_SIGNING_AVAILABLE`.
+
+```yaml
+ios-build:
+  runs-on: macos-latest
+  steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-dotnet@v4
+    - run: |
+        dotnet tool install ktsu.KtsuBuild.Tool --tool-path "${{ runner.temp }}/ktsubuild"
+        echo "${{ runner.temp }}/ktsubuild" >> "$GITHUB_PATH"
+    - run: >
+        ktsubuild ios build --workspace "${{ github.workspace }}" --verbose
+        --require-framework libSkiaSharp
+      env:
+        IOS_XCODE_VERSION: ${{ vars.IOS_XCODE_VERSION }}
+        IOS_WORKLOAD_VERSION: ${{ vars.IOS_WORKLOAD_VERSION }}
+
+ios-release:
+  needs: ios-build
+  if: startsWith(github.ref, 'refs/tags/ios-v')
+  runs-on: macos-latest
+  environment: ios-release
+  env:
+    IOS_SIGNING_AVAILABLE: ${{ secrets.IOS_SIGNING_AVAILABLE }}
+    IOS_CODESIGN_KEY: ${{ secrets.IOS_CODESIGN_KEY }}
+    IOS_PROVISION_NAME: ${{ secrets.IOS_PROVISION_NAME }}
+    IOS_CERT_P12_BASE64: ${{ secrets.IOS_CERT_P12_BASE64 }}
+    IOS_CERT_P12_PASSWORD: ${{ secrets.IOS_CERT_P12_PASSWORD }}
+    IOS_KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
+    IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+    APP_STORE_CONNECT_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_BASE64 }}
+    APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+    APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+    IOS_XCODE_VERSION: ${{ vars.IOS_XCODE_VERSION }}
+    IOS_WORKLOAD_VERSION: ${{ vars.IOS_WORKLOAD_VERSION }}
+  steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-dotnet@v4
+    - run: |
+        dotnet tool install ktsu.KtsuBuild.Tool --tool-path "${{ runner.temp }}/ktsubuild"
+        echo "${{ runner.temp }}/ktsubuild" >> "$GITHUB_PATH"
+    - run: ktsubuild ios package --workspace "${{ github.workspace }}" --verbose
+    - run: ktsubuild ios upload --workspace "${{ github.workspace }}" --verbose
+```
+
+`ios upload` reuses the `.ipa` that `ios package` left in the workspace, so the two steps stay in
+one job. A repository whose `ci` job already runs on macOS gets the same unsigned validation from
+`ci` itself, and needs no separate `ios-build` job.
 
 ### Local Development
 
