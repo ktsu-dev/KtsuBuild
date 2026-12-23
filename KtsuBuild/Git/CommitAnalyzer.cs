@@ -178,9 +178,8 @@ public class CommitAnalyzer(IGitService gitService)
 	{
 		List<string> removed = [];
 		List<string> added = [];
-		foreach (string rawLine in section.Split('\n'))
+		foreach (string line in section.Split('\n').Select(static rawLine => rawLine.TrimEnd('\r')))
 		{
-			string line = rawLine.TrimEnd('\r');
 			if (line.StartsWith("+++", StringComparison.Ordinal) || line.StartsWith("---", StringComparison.Ordinal))
 			{
 				continue;
