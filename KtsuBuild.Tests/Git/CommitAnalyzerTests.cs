@@ -421,6 +421,92 @@ public class CommitAnalyzerTests
 	}
 
 	[TestMethod]
+	[DataRow("public static int Clamp(int v) => Math.Max(v, 0);", "public static int Clamp(int v) => Math.Min(Math.Max(v, 0), 100);")]
+	[DataRow("public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);", "public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);")]
+	[DataRow("public override string ToString() => Name;", "public override string ToString() => Name ?? string.Empty;")]
+	[DataRow("public int Count { get; set; } = 1;", "public int Count { get; set; } = 2;")]
+	[DataRow("public const int Limit = 3;", "public const int Limit = 4; // raised")]
+	[DataRow("protected virtual void OnChanged() { }", "protected virtual void OnChanged() { Changed?.Invoke(this, EventArgs.Empty); }")]
+	[DataRow("public int Value => _value;", "public int Value =>  _value + 1;")]
+	[DataRow("public static bool operator ==(Money a, Money b) => a.Equals(b);", "public static bool operator ==(Money a, Money b) => a.Amount == b.Amount;")]
+	[DataRow("public T this[int index] => _items[index];", "public T this[int index] => _items[index - 1];")]
+	public async Task AnalyzeAsync_PublicMemberBodyOrInitializerOnly_IsPatch(string before, string after)
+	{
+		// #341: a one-line member whose declaration is unchanged is a bug fix, not an API change.
+		string diff = $"""
+			diff --git a/Lib/Widget.cs b/Lib/Widget.cs
+			--- a/Lib/Widget.cs
+			+++ b/Lib/Widget.cs
+			@@ -1,1 +1,1 @@
+			-	{before}
+			+	{after}
+			""";
+
+		Assert.AreEqual(VersionType.Patch, await AnalyzeDiffAsync(diff).ConfigureAwait(false), after);
+	}
+
+	[TestMethod]
+	[DataRow("public static int Clamp(int v) => Math.Max(v, 0);", "public static long Clamp(int v) => Math.Max(v, 0);")]
+	[DataRow("public static int Clamp(int v) => Math.Max(v, 0);", "public static int Clamp(int v, int max) => Math.Min(Math.Max(v, 0), max);")]
+	[DataRow("public static int Clamp(int v) => Math.Max(v, 0);", "public int Clamp(int v) => Math.Max(v, 0);")]
+	[DataRow("public static int Clamp(int v) => Math.Max(v, 0);", "public static int Limit(int v) => Math.Max(v, 0);")]
+	[DataRow("public static int Clamp(int v = 0) => v;", "public static int Clamp(int v = 1) => v;")]
+	[DataRow("public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);", "public static TimeSpan Timeout = TimeSpan.FromSeconds(1);")]
+	[DataRow("public int Count { get; set; }", "public int Count { get; }")]
+	[DataRow("public int Count { get; set; }", "public int Count { get; private set; }")]
+	[DataRow("public static bool operator ==(Money a, Money b) => a.Equals(b);", "public static bool operator !=(Money a, Money b) => !a.Equals(b);")]
+	[DataRow("public sealed record Point(int X, int Y);", "public sealed record Point(int X, int Y, int Z);")]
+	public async Task AnalyzeAsync_PublicMemberSignatureChange_IsMinor(string before, string after)
+	{
+		string diff = $"""
+			diff --git a/Lib/Widget.cs b/Lib/Widget.cs
+			--- a/Lib/Widget.cs
+			+++ b/Lib/Widget.cs
+			@@ -1,1 +1,1 @@
+			-	{before}
+			+	{after}
+			""";
+
+		Assert.AreEqual(VersionType.Minor, await AnalyzeDiffAsync(diff).ConfigureAwait(false), after);
+	}
+
+	[TestMethod]
+	public async Task AnalyzeAsync_PublicMemberMovedBetweenFiles_IsMinor()
+	{
+		// A declaration is matched against the other side of its own file only.
+		string diff = """
+			diff --git a/Lib/Widget.cs b/Lib/Widget.cs
+			--- a/Lib/Widget.cs
+			+++ b/Lib/Widget.cs
+			@@ -1,1 +1,0 @@
+			-	public static int Clamp(int v) => Math.Max(v, 0);
+			diff --git a/Lib/Gadget.cs b/Lib/Gadget.cs
+			--- a/Lib/Gadget.cs
+			+++ b/Lib/Gadget.cs
+			@@ -1,0 +1,1 @@
+			+	public static int Clamp(int v) => Math.Max(v, 0);
+			""";
+
+		Assert.AreEqual(VersionType.Minor, await AnalyzeDiffAsync(diff).ConfigureAwait(false));
+	}
+
+	[TestMethod]
+	public async Task AnalyzeAsync_BodyEditBesideAddedMember_IsMinor()
+	{
+		string diff = """
+			diff --git a/Lib/Widget.cs b/Lib/Widget.cs
+			--- a/Lib/Widget.cs
+			+++ b/Lib/Widget.cs
+			@@ -1,1 +1,2 @@
+			-	public override string ToString() => Name;
+			+	public override string ToString() => Name ?? string.Empty;
+			+	public string Describe() => ToString();
+			""";
+
+		Assert.AreEqual(VersionType.Minor, await AnalyzeDiffAsync(diff).ConfigureAwait(false));
+	}
+
+	[TestMethod]
 	[DataRow("Foo.Test/FooTests.cs", true)]
 	[DataRow("Foo.Tests/Sub/FooTests.cs", true)]
 	[DataRow("Foo.UnitTests/FooTests.cs", true)]

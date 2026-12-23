@@ -136,8 +136,156 @@ public class CommitAnalyzer(IGitService gitService)
 			return false;
 		}
 
-		string productionDiff = WithoutTestFiles(diff);
-		return ApiChangePatterns.Any(pattern => pattern.IsMatch(productionDiff));
+		return HasApiChanges(WithoutTestFiles(diff));
+	}
+
+	/// <summary>
+	/// Whether a diff adds, removes or changes the declaration of a public or protected type or member.
+	/// </summary>
+	/// <param name="diff">The production part of a <c>git diff</c>.</param>
+	/// <returns>
+	/// <see langword="true"/> when, in some file, a declaration appears on one side of the diff and not
+	/// the other. A one-line member whose body or initializer changes appears on both sides with the
+	/// same declaration, so it is not an API change.
+	/// </returns>
+	internal static bool HasApiChanges(string diff)
+	{
+		MatchCollection headers = DiffFileHeader.Matches(diff);
+		if (headers.Count == 0)
+		{
+			return SectionHasApiChanges(diff);
+		}
+
+		for (int i = 0; i < headers.Count; i++)
+		{
+			int sectionEnd = i + 1 < headers.Count ? headers[i + 1].Index : diff.Length;
+			if (SectionHasApiChanges(diff[headers[i].Index..sectionEnd]))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Whether one file's section of a diff removes declarations it does not add back, or adds ones it
+	/// did not remove.
+	/// </summary>
+	/// <param name="section">The diff of one file.</param>
+	/// <returns><see langword="true"/> when the removed and added declarations differ.</returns>
+	private static bool SectionHasApiChanges(string section)
+	{
+		List<string> removed = [];
+		List<string> added = [];
+		foreach (string rawLine in section.Split('\n'))
+		{
+			string line = rawLine.TrimEnd('\r');
+			if (line.StartsWith("+++", StringComparison.Ordinal) || line.StartsWith("---", StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			if (line.Length == 0 || (line[0] != '+' && line[0] != '-') || !ApiChangePatterns.Any(pattern => pattern.IsMatch(line)))
+			{
+				continue;
+			}
+
+			(line[0] == '+' ? added : removed).Add(ToDeclaration(line[1..]));
+		}
+
+		removed.Sort(StringComparer.Ordinal);
+		added.Sort(StringComparer.Ordinal);
+		return !removed.SequenceEqual(added, StringComparer.Ordinal);
+	}
+
+	/// <summary>
+	/// Reduces a line declaring a type or member to the declaration alone: what follows <c>=&gt;</c>, a
+	/// method's body, a field's or property's initializer, the closing <c>;</c> and a trailing comment
+	/// are dropped, a property's accessor list is reduced to its accessors and their modifiers, and
+	/// runs of whitespace become one space.
+	/// </summary>
+	/// <param name="line">The line, without its diff marker.</param>
+	/// <returns>The declaration, which is equal for two lines exactly when their signatures are.</returns>
+	internal static string ToDeclaration(string line)
+	{
+		Ensure.NotNull(line);
+
+		System.Text.StringBuilder declaration = new();
+		bool hasParameterList = false;
+		int depth = 0;
+		int i = 0;
+		while (i < line.Length)
+		{
+			char c = line[i];
+			if (depth == 0 && (EndsDeclaration(line, i) || (c == '{' && hasParameterList)))
+			{
+				// The end of the declaration, a comment, => or an initializer, or a method, constructor,
+				// operator or type body
+				break;
+			}
+
+			if (depth == 0 && c == '{')
+			{
+				i = AppendAccessors(line, i, declaration);
+				continue;
+			}
+
+			hasParameterList |= c == '(' && depth == 0;
+			depth = NextDepth(c, depth);
+			declaration.Append(c);
+			i++;
+		}
+
+		return WhitespaceRun.Replace(declaration.ToString(), " ").Trim();
+	}
+
+	/// <summary>
+	/// Whether the character at <paramref name="index"/>, outside any parentheses or brackets, ends a
+	/// declaration: a <c>;</c>, a <c>//</c> comment, or the <c>=</c> of <c>=&gt;</c> or of an initializer,
+	/// but not one of <c>==</c>, <c>!=</c>, <c>&lt;=</c> or <c>&gt;=</c>.
+	/// </summary>
+	/// <param name="line">The line.</param>
+	/// <param name="index">The position of the character.</param>
+	/// <returns><see langword="true"/> when the declaration ends here.</returns>
+	private static bool EndsDeclaration(string line, int index)
+	{
+		char c = line[index];
+		char previous = index > 0 ? line[index - 1] : '\0';
+		char next = index + 1 < line.Length ? line[index + 1] : '\0';
+		return c == ';'
+			|| (c == '/' && next == '/')
+			|| (c == '=' && next != '=' && previous is not ('=' or '!' or '<' or '>'));
+	}
+
+	/// <summary>
+	/// The parenthesis and bracket depth after a character.
+	/// </summary>
+	/// <param name="c">The character.</param>
+	/// <param name="depth">The depth before it.</param>
+	/// <returns>The depth after it.</returns>
+	private static int NextDepth(char c, int depth) => c switch
+	{
+		'(' or '[' => depth + 1,
+		')' or ']' => Math.Max(0, depth - 1),
+		_ => depth,
+	};
+
+	/// <summary>
+	/// Appends a property's accessor list, reduced to its accessors and their modifiers.
+	/// </summary>
+	/// <param name="line">The line.</param>
+	/// <param name="open">The position of the list's <c>{</c>.</param>
+	/// <param name="declaration">The declaration to append to.</param>
+	/// <returns>The position after the list's <c>}</c>, or past the end of the line when it has none.</returns>
+	private static int AppendAccessors(string line, int open, System.Text.StringBuilder declaration)
+	{
+		int close = line.IndexOf('}', open);
+		int end = close < 0 ? line.Length : close;
+		declaration.Append(" { ")
+			.Append(string.Join(" ", AccessorWords.Matches(line[open..end]).Cast<Match>().Select(static m => m.Value)))
+			.Append(" }");
+		return end + 1;
 	}
 
 	/// <summary>
@@ -168,6 +316,10 @@ public class CommitAnalyzer(IGitService gitService)
 		// Constructors: an access modifier followed directly by the type name and its parameters
 		new(@"^[+-][ \t]*(public|protected)[ \t]+\w+[ \t]*\(", RegexOptions.Multiline, RegexDefaults.MatchTimeout),
 	];
+
+	private static readonly Regex AccessorWords = new(@"\b(get|set|init|add|remove|public|protected|internal|private)\b", RegexOptions.Compiled, RegexDefaults.MatchTimeout);
+
+	private static readonly Regex WhitespaceRun = new(@"\s+", RegexOptions.Compiled, RegexDefaults.MatchTimeout);
 
 	private static readonly Regex DiffFileHeader = new(@"^diff --git a/(?<path>\S+) b/", RegexOptions.Multiline, RegexDefaults.MatchTimeout);
 #pragma warning restore SYSLIB1045
