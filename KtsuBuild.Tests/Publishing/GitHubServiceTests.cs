@@ -1,4 +1,4 @@
-// Copyright (c) 2023-2026 ktsu-dev contributors
+﻿// Copyright (c) 2023-2026 ktsu-dev contributors
 
 namespace KtsuBuild.Tests.Publishing;
 
@@ -159,6 +159,56 @@ public class GitHubServiceTests
 		ReleaseOptions options = CreateReleaseOptions();
 		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
 			() => _service.CreateReleaseAsync(options)).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task CreateReleaseAsync_Failure_DeletesThePushedTag()
+	{
+		StubGh(1);
+
+		ReleaseOptions options = CreateReleaseOptions();
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => _service.CreateReleaseAsync(options)).ConfigureAwait(false);
+
+		// A tag with no release makes a rerun skip this version, so it must not stay on origin
+		await _gitService.Received(1).DeleteTagAsync(options.WorkingDirectory, "v1.0.0", Arg.Any<CancellationToken>()).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task CreateReleaseAsync_GhThrows_DeletesThePushedTagAndRethrows()
+	{
+		_processRunner.RunWithCallbackAsync("gh", Arg.Any<IReadOnlyList<string>>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
+			.Returns<int>(_ => throw new OperationCanceledException());
+
+		ReleaseOptions options = CreateReleaseOptions();
+		await Assert.ThrowsExactlyAsync<OperationCanceledException>(
+			() => _service.CreateReleaseAsync(options)).ConfigureAwait(false);
+
+		await _gitService.Received(1).DeleteTagAsync(options.WorkingDirectory, "v1.0.0", CancellationToken.None).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task CreateReleaseAsync_FailureAndTagDeleteFails_ReportsTheReleaseFailure()
+	{
+		StubGh(1);
+		_gitService.DeleteTagAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+			.Returns<Task>(_ => throw new InvalidOperationException("delete failed"));
+
+		ReleaseOptions options = CreateReleaseOptions();
+		InvalidOperationException ex = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => _service.CreateReleaseAsync(options)).ConfigureAwait(false);
+
+		StringAssert.Contains(ex.Message, "Failed to create GitHub release");
+	}
+
+	[TestMethod]
+	public async Task CreateReleaseAsync_Success_KeepsTheTag()
+	{
+		StubGh(0);
+
+		await _service.CreateReleaseAsync(CreateReleaseOptions()).ConfigureAwait(false);
+
+		await _gitService.DidNotReceive().DeleteTagAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
 	}
 
 	/// <summary>Stubs the gh invocation, which takes its arguments as a list.</summary>

@@ -261,6 +261,9 @@ public class MetadataServiceTests
 		public Task CreateAndPushTagAsync(string workingDirectory, string tagName, string commitHash, string message, CancellationToken cancellationToken = default)
 			=> Task.CompletedTask;
 
+		public Task DeleteTagAsync(string workingDirectory, string tagName, CancellationToken cancellationToken = default)
+			=> Task.CompletedTask;
+
 		public Task StageFilesAsync(string workingDirectory, IEnumerable<string> files, CancellationToken cancellationToken = default)
 			=> Task.CompletedTask;
 
