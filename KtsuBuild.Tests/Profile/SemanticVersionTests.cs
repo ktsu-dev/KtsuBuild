@@ -70,7 +70,7 @@ public class SemanticVersionTests
 		Assert.IsFalse(SemanticVersion.IsGreater("not-a-version", "1.0.0"));
 
 	[TestMethod]
-	public void IsGreater_OrdersWingetPatchVersionsNumerically() =>
-		// Sorted as text, 1.0.9 would beat 1.0.21. This is what the winget lookup relies on.
+	public void IsGreater_OrdersPatchVersionsNumerically() =>
+		// Sorted as text, 1.0.9 would beat 1.0.21.
 		Assert.IsTrue(SemanticVersion.IsGreater("1.0.21", "1.0.9"));
 }

@@ -23,7 +23,6 @@ public partial class ReadmeTests
 		new VersionCommand(),
 		new TestCommand(),
 		new MetadataCommand(),
-		new WingetCommand(),
 		new IosCommand(),
 		new ProfileCommand(),
 	];

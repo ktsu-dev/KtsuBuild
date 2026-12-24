@@ -4,7 +4,7 @@ This file provides guidance to Claude Code when working with the KtsuBuild proje
 
 ## Project Overview
 
-KtsuBuild is a **.NET build automation CLI tool** that replaces the legacy PSBuild PowerShell module. It provides semantic versioning, metadata generation, multi-platform publishing, and Winget manifest generation for the ktsu.dev ecosystem of 79+ .NET projects.
+KtsuBuild is a **.NET build automation CLI tool** that replaces the legacy PSBuild PowerShell module. It provides semantic versioning, metadata generation, and multi-platform publishing for the ktsu.dev ecosystem of 79+ .NET projects.
 
 ## Solution Structure
 
@@ -31,7 +31,6 @@ Multi-targeted: net10.0, net9.0, net8.0, net7.0, net6.0, net5.0, netstandard2.0,
 | `KtsuBuild.Metadata` | Metadata generation (VERSION, CHANGELOG, LICENSE, AUTHORS) |
 | `KtsuBuild.Publishing` | NuGet publishing, GitHub releases |
 | `KtsuBuild.Utilities` | Process runner, logger, environment setup |
-| `KtsuBuild.Winget` | Winget manifest generation and upload |
 
 ### KtsuBuild.Tool (CLI)
 
@@ -129,9 +128,6 @@ ktsubuild
 │   ├── update    # Update all metadata files (--no-commit)
 │   ├── license   # Generate LICENSE.md and COPYRIGHT.md
 │   └── changelog # Generate CHANGELOG.md
-├── winget
-│   ├── generate  # Generate Winget manifests (--version, --repo, --package-id, --staging)
-│   └── upload    # Upload manifests to GitHub release (--version)
 └── ios
     ├── build     # Build iOS head(s) for simulator + device, unsigned (macOS only)
     │   # Options: --workspace, --configuration, --verbose, --dry-run, --project, --runtime, --require-framework
@@ -226,8 +222,7 @@ Command handlers create services manually:
 ├── DotNetService(IProcessRunner, IBuildLogger)
 ├── MetadataService(IGitService, IBuildLogger)
 ├── NuGetPublisher(IProcessRunner, IBuildLogger)
-├── ReleaseService(IDotNetService, INuGetPublisher, IGitHubService, IBuildLogger)
-└── WingetService(IProcessRunner, IBuildLogger)
+└── ReleaseService(IDotNetService, INuGetPublisher, IGitHubService, IBuildLogger)
 ```
 
 ### System.CommandLine 2.0.3 Conventions

@@ -33,14 +33,13 @@ public class ReleaseService(IDotNetService dotNetService, INuGetPublisher nuGetP
 
 		// staging/ and output/ are fixed paths under the workspace, so in a reused checkout they still
 		// hold the previous release's packages, zips and published files. Everything below globs
-		// staging/, so whatever was left there would be hashed, pushed and attached to this release.
+		// staging/, so whatever was left there would be pushed and attached to this release.
 		ResetDirectory(config.StagingPath, workspace);
 
 		// Pack NuGet packages
 		await dotNetService.PackAsync(workspace, config.StagingPath, configuration, ResolveInWorkspace(workspace, config.LatestChangelogFile), cancellationToken).ConfigureAwait(false);
 
 		await PublishApplicationsAsync(config, workspace, configuration, cancellationToken).ConfigureAwait(false);
-		await WriteArchiveHashesAsync(config, cancellationToken).ConfigureAwait(false);
 		await PublishPackagesAsync(config, cancellationToken).ConfigureAwait(false);
 		await CreateGitHubReleaseAsync(config, workspace, cancellationToken).ConfigureAwait(false);
 	}
@@ -139,36 +138,6 @@ public class ReleaseService(IDotNetService dotNetService, INuGetPublisher nuGetP
 
 		await System.IO.Compression.ZipFile.CreateFromDirectoryAsync(outputDir, zipPath, cancellationToken).ConfigureAwait(false);
 		logger.WriteInfo($"Created: {zipPath}");
-	}
-
-	/// <summary>
-	/// Writes a SHA256 hash entry for every zip archive in the staging directory.
-	/// </summary>
-	private async Task WriteArchiveHashesAsync(BuildConfiguration config, CancellationToken cancellationToken)
-	{
-		string[] zipFiles = Directory.Exists(config.StagingPath)
-			? Directory.GetFiles(config.StagingPath, "*.zip")
-			: [];
-
-		if (zipFiles.Length == 0)
-		{
-			return;
-		}
-
-		string hashesPath = Path.Combine(config.StagingPath, "hashes.txt");
-		List<string> hashEntries = [];
-		foreach (string zipFile in zipFiles)
-		{
-			byte[] fileBytes = await File.ReadAllBytesAsync(zipFile, cancellationToken).ConfigureAwait(false);
-			byte[] hashBytes = System.Security.Cryptography.SHA256.HashData(fileBytes);
-			string hash = Convert.ToHexString(hashBytes);
-			string fileName = Path.GetFileName(zipFile);
-			hashEntries.Add($"{fileName}={hash}");
-			logger.WriteInfo($"SHA256: {fileName} = {hash}");
-		}
-
-		await File.WriteAllLinesAsync(hashesPath, hashEntries, cancellationToken).ConfigureAwait(false);
-		logger.WriteInfo($"Hashes written to: {hashesPath}");
 	}
 
 	/// <summary>

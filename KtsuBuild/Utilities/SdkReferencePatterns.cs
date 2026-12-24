@@ -6,10 +6,9 @@ namespace KtsuBuild.Utilities;
 /// Regular-expression patterns that recognize ktsu.Sdk references inside a project file.
 /// </summary>
 /// <remarks>
-/// The same classification is made in two places — <c>DotNet.DotNetService</c> (RID zip
-/// publishing and iOS head detection) and <c>Winget.ProjectDetector</c> (library-only
-/// classification for manifest generation) — and the two copies have drifted apart before.
-/// Both now compile the patterns defined here.
+/// <c>DotNet.DotNetService</c> compiles these for RID zip publishing and iOS head detection.
+/// A second copy in the since-retired winget detector drifted apart from it, which is why the
+/// patterns live in one place.
 /// </remarks>
 internal static class SdkReferencePatterns
 {

@@ -13,10 +13,10 @@ using static Polyfill;
 /// Recognises test projects by their name and by what their project file declares.
 /// </summary>
 /// <remarks>
-/// <c>DotNet.DotNetService</c> (which projects to test, and which to leave out of release) and
-/// <c>Winget.ProjectDetector</c> (whether a repository is library-only) need the same answer.
-/// A narrower copy in the winget detector once let a test project named for neither convention
-/// count as an application there while release skipped it (ktsu-dev/KtsuBuild#300).
+/// <c>DotNet.DotNetService</c> uses it to decide which projects to test, and which to leave out
+/// of release. A narrower copy in the since-retired winget detector once let a test project named
+/// for neither convention count as an application there while release skipped it
+/// (ktsu-dev/KtsuBuild#300).
 /// </remarks>
 public static class TestProjects
 {

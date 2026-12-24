@@ -119,10 +119,6 @@ public static class LicenseGenerator
 	/// </summary>
 	/// <param name="content">The content of LICENSE.md.</param>
 	/// <returns>True when the content is not blank and does not open with the MIT license's title.</returns>
-	/// <remarks>
-	/// Shared with the Winget manifest, so a repository whose LICENSE.md is kept as written is never
-	/// published as MIT-licensed.
-	/// </remarks>
 	internal static bool IsCustomLicense(string content)
 	{
 		string existing = content.TrimStart();
