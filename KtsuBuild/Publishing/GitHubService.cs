@@ -73,17 +73,50 @@ public class GitHubService(IProcessRunner processRunner, IGitService gitService,
 
 		args.AddRange(ResolveAssetPaths(options.AssetPaths));
 
-		int exitCode = await processRunner.RunWithCallbackAsync(
-			"gh",
-			args,
-			options.WorkingDirectory,
-			logger.WriteInfo,
-			logger.WriteError,
-			cancellationToken).ConfigureAwait(false);
+		int exitCode;
+		try
+		{
+			exitCode = await processRunner.RunWithCallbackAsync(
+				"gh",
+				args,
+				options.WorkingDirectory,
+				logger.WriteInfo,
+				logger.WriteError,
+				cancellationToken).ConfigureAwait(false);
+		}
+		catch (Exception)
+		{
+			await RollBackTagAsync(options.WorkingDirectory, tagName).ConfigureAwait(false);
+			throw;
+		}
 
 		if (exitCode != 0)
 		{
+			await RollBackTagAsync(options.WorkingDirectory, tagName).ConfigureAwait(false);
 			throw new InvalidOperationException($"Failed to create GitHub release with exit code {exitCode}");
+		}
+	}
+
+	/// <summary>
+	/// Removes a tag pushed for a release that was not created. Left in place, the tag becomes the
+	/// newest version, so a rerun finds no commits since it, skips the release, and that version never
+	/// gets one. Without it, a rerun calculates the same version and releases it.
+	/// </summary>
+	/// <param name="workingDirectory">The repository directory.</param>
+	/// <param name="tagName">The tag to remove.</param>
+	private async Task RollBackTagAsync(string workingDirectory, string tagName)
+	{
+		logger.WriteWarning($"GitHub release {tagName} was not created; deleting tag {tagName} so a rerun can release it.");
+		try
+		{
+			// Not the caller's token: a cancelled run is exactly the one that must not leave the tag behind.
+			await gitService.DeleteTagAsync(workingDirectory, tagName, CancellationToken.None).ConfigureAwait(false);
+		}
+#pragma warning disable CA1031 // The release failure is the error to report; a failed cleanup must not replace it.
+		catch (Exception ex)
+#pragma warning restore CA1031
+		{
+			logger.WriteError($"Could not delete tag {tagName}: {ex.Message}. Delete it from origin (git push origin --delete refs/tags/{tagName}) before rerunning, or the rerun will skip this release.");
 		}
 	}
 
