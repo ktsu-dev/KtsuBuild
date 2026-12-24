@@ -1582,6 +1582,27 @@ public class DotNetServiceTests
 	}
 
 	[TestMethod]
+	[DataRow("MyApp.Demo")]
+	[DataRow("MyApp.Sample")]
+	public void GetIosHeads_FindsHeadNamedLikeASupportingProject(string name)
+	{
+		// #216: the iOS path keys on TFM and OutputType, never on the Demo/Sample names that
+		// SupportingProjects and ProjectDetector.IsTestOrDemoProject filter out. A repository
+		// whose only iOS head is a demo would otherwise build and package nothing, and exit green.
+		string headDir = Path.Combine(_tempDir, name);
+		Directory.CreateDirectory(headDir);
+		string projPath = Path.Combine(headDir, $"{name}.csproj");
+		File.WriteAllText(projPath,
+			"<Project><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-ios</TargetFramework></PropertyGroup></Project>");
+
+		IReadOnlyList<string> heads = _service.GetIosHeads(_tempDir);
+
+		Assert.AreEqual(1, heads.Count, name);
+		Assert.IsTrue(heads[0].EndsWith($"{name}.csproj", StringComparison.Ordinal), heads[0]);
+		Assert.AreEqual(ProjectPlatform.Ios, _service.GetProjectPlatform(projPath), name);
+	}
+
+	[TestMethod]
 	[DataRow(IosSdkElementHead)]
 	[DataRow(IosSdkAttributeHead)]
 	public void GetIosHeads_FindsHeadWhoseTargetFrameworkComesFromTheSdk(string projectContent)
