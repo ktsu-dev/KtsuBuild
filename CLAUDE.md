@@ -94,6 +94,14 @@ resolved against the workspace rather than the process directory:
 `coverage/TestResults` is emptied at the start of every run, so a report an earlier run left
 behind is never merged into a later one.
 
+The TRX files also decide what an exit code of 7 means. Microsoft.Testing.Platform returns 7 when a
+test host exits unexpectedly. That covers the coverage collector dropping its pipe at teardown,
+which is harmless, and also a stack overflow, `Environment.FailFast` or a native crash, which can
+leave tests unrun. A host that dies still gets a TRX, but marked `Failed` with nothing counted. So
+an exit-7 run is accepted, with a warning, only when every TRX shows outcome `Completed` and no
+failed, error, timeout or aborted tests. Otherwise the run fails and names the incomplete projects.
+It is never retried, because a retry let an intermittent crash pass (#223).
+
 Neither the coverage filename nor the TRX filename is passed to `dotnet test`. One invocation
 runs every test project and hands each the same arguments, so a fixed name made every project
 overwrite the one before it, and what survived was a single project's coverage and a single

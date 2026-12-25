@@ -4,6 +4,7 @@ namespace KtsuBuild.DotNet;
 
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using KtsuBuild.Abstractions;
 using KtsuBuild.Utilities;
 #if !NET10_0_OR_GREATER
@@ -208,33 +209,38 @@ public class DotNetService(IProcessRunner processRunner, IBuildLogger logger, st
 			args += " -p:KtsuHostRuntimeOnly=true";
 		}
 
-		// The Microsoft.CodeCoverage collector intermittently drops its instrumentation IPC pipe during
-		// teardown when several test assemblies run, which Microsoft.Testing.Platform surfaces as exit
-		// code 7 ("error: 1") even though every test passed. Genuine test failures surface as exit code 2
-		// (with a non-zero failed count), so retrying exit code 7 — and only exit code 7 — recovers this
-		// infrastructure flake without ever masking a real test failure.
-		const int coverageFlakeExitCode = 7;
-		const int maxAttempts = 3;
-		int exitCode = 0;
-		for (int attempt = 1; attempt <= maxAttempts; attempt++)
+		int exitCode = await processRunner.RunWithCallbackAsync(
+			DotNetCli,
+			args,
+			workingDirectory,
+			logger.WriteInfo,
+			logger.WriteError,
+			cancellationToken).ConfigureAwait(false);
+
+		// Exit code 7 is Microsoft.Testing.Platform's TestHostProcessExitedNonGracefully: a test host
+		// died, for any reason. One reason is harmless: the Microsoft.CodeCoverage collector sometimes
+		// drops its instrumentation pipe during teardown, after every test has run. Others are not: a
+		// stack overflow, Environment.FailFast, an unhandled exception on a background thread, a native
+		// crash or an out-of-memory kill, each of which can leave tests that never ran. Retrying the run
+		// could not tell the two apart, so an intermittent crash went green, and was logged as "all tests
+		// passed". The results themselves can: a host that dies is still given a TRX, marked as not
+		// completed. So exit code 7 is accepted only when every project's results say it completed with
+		// nothing failed, and fails the run otherwise, without retrying.
+		if (exitCode == TestHostExitedNonGracefullyExitCode)
 		{
-			exitCode = await processRunner.RunWithCallbackAsync(
-				DotNetCli,
-				args,
-				workingDirectory,
-				logger.WriteInfo,
-				logger.WriteError,
-				cancellationToken).ConfigureAwait(false);
-			if (exitCode != coverageFlakeExitCode)
+			List<string> incomplete = IncompleteTestResults(testResultsPath, out int completed);
+			if (incomplete.Count > 0 || completed == 0)
 			{
-				break;
+				string which = incomplete.Count > 0
+					? $"These test projects did not complete: {string.Join(", ", incomplete)}."
+					: "No test results were written.";
+				throw new InvalidOperationException(
+					$"A test host exited unexpectedly (exit code {TestHostExitedNonGracefullyExitCode}), so some tests may not have run. {which}");
 			}
 
-			if (attempt < maxAttempts)
-			{
-				logger.WriteWarning($"Test run exited with code {coverageFlakeExitCode} (known code-coverage " +
-					$"collector pipe flake — all tests passed). Retrying ({attempt}/{maxAttempts - 1})...");
-			}
+			logger.WriteWarning($"Test run exited with code {TestHostExitedNonGracefullyExitCode} (a test host exited unexpectedly), " +
+				$"but all {completed} test project(s) completed with no failures. Treating it as the code-coverage collector's teardown flake.");
+			exitCode = 0;
 		}
 
 		if (exitCode != 0)
@@ -811,6 +817,55 @@ public class DotNetService(IProcessRunner processRunner, IBuildLogger logger, st
 	/// </remarks>
 	internal static string ResolveAgainst(string workingDirectory, string path)
 		=> Path.IsPathRooted(path) ? path : Path.GetFullPath(Path.Combine(workingDirectory, path));
+
+	private const int TestHostExitedNonGracefullyExitCode = 7;
+
+	// Outcomes and counters in a TRX's ResultSummary that mean a test did not pass. A test skipped on
+	// purpose is counted as notExecuted, so that counter is not among them: an [Ignore]d test is not a
+	// crash.
+	private static readonly string[] FailureCounters = ["failed", "error", "timeout", "aborted"];
+
+	// The TRX files a run wrote that do not show a completed run with nothing failed, by file name
+	// without extension, which names the project, framework and architecture. A file that cannot be
+	// read or parsed counts as incomplete.
+	private static List<string> IncompleteTestResults(string testResultsPath, out int completed)
+	{
+		completed = 0;
+		List<string> incomplete = [];
+		string[] files = Directory.Exists(testResultsPath)
+			? [.. Directory.GetFiles(testResultsPath, "*.trx", SearchOption.TopDirectoryOnly).OrderBy(f => f, StringComparer.Ordinal)]
+			: [];
+		foreach (string file in files)
+		{
+			if (IsCompletedWithoutFailures(file))
+			{
+				completed++;
+			}
+			else
+			{
+				incomplete.Add(Path.GetFileNameWithoutExtension(file));
+			}
+		}
+
+		return incomplete;
+	}
+
+	private static bool IsCompletedWithoutFailures(string trxPath)
+	{
+		try
+		{
+			XElement? summary = XDocument.Load(trxPath).Root?.Elements().FirstOrDefault(e => e.Name.LocalName == "ResultSummary");
+			XElement? counters = summary?.Elements().FirstOrDefault(e => e.Name.LocalName == "Counters");
+			return summary is not null
+				&& counters is not null
+				&& string.Equals((string?)summary.Attribute("outcome"), "Completed", StringComparison.OrdinalIgnoreCase)
+				&& FailureCounters.All(name => (string?)counters.Attribute(name) is null or "0");
+		}
+		catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Xml.XmlException)
+		{
+			return false;
+		}
+	}
 
 	/// <summary>
 	/// Produces one coverage report for the whole run, at <c>coverage.xml</c> in the results root.
