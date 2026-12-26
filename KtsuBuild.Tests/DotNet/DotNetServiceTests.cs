@@ -218,24 +218,126 @@ public class DotNetServiceTests
 			() => _service.TestAsync(_tempDir)).ConfigureAwait(false);
 	}
 
-	[TestMethod]
-	public async Task TestAsync_CoverageFlakeThenSuccess_RetriesAndCompletes()
+	// What Microsoft.Testing.Platform writes for a test project: its ResultSummary outcome and counters.
+	// A project whose test host died is still given a TRX by the orchestrator, marked Failed with
+	// nothing counted, which is what tells a crash apart from the coverage collector's teardown flake.
+	private const string CompletedTrx = """
+		<?xml version="1.0" encoding="utf-8"?>
+		<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+		  <ResultSummary outcome="Completed">
+		    <Counters total="3" executed="2" passed="2" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="1" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+		  </ResultSummary>
+		</TestRun>
+		""";
+
+	private const string CrashedTrx = """
+		<?xml version="1.0" encoding="utf-8"?>
+		<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+		  <ResultSummary outcome="Failed">
+		    <Counters total="0" executed="0" passed="0" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+		  </ResultSummary>
+		</TestRun>
+		""";
+
+	private const string FailedTestTrx = """
+		<?xml version="1.0" encoding="utf-8"?>
+		<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+		  <ResultSummary outcome="Completed">
+		    <Counters total="2" executed="2" passed="1" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+		  </ResultSummary>
+		</TestRun>
+		""";
+
+	private async Task CreateTestProjectAsync()
 	{
 		string projDir = Path.Combine(_tempDir, "MyProject.Tests");
 		Directory.CreateDirectory(projDir);
 		await File.WriteAllTextAsync(Path.Combine(projDir, "MyProject.Tests.csproj"),
 			"<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>").ConfigureAwait(false);
+	}
 
-		// Exit code 7 is the code-coverage collector pipe flake; the next attempt passes.
+	// Each run writes the given TRX files into the results directory, as the test platform does, and
+	// exits with the given code. The directory is emptied at the start of the run, so they have to be
+	// written while it runs rather than before.
+	private void TestRunWrites(int exitCode, params (string Name, string Content)[] trxFiles) =>
 		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
-			.Returns(7, 0);
+			.Returns(_ =>
+			{
+				string testResults = Path.Combine(_tempDir, "coverage", "TestResults");
+				foreach ((string name, string content) in trxFiles)
+				{
+					File.WriteAllText(Path.Combine(testResults, name), content);
+				}
+
+				return exitCode;
+			});
+
+	private Task<int> ReceivedTestRuns(int count) =>
+		_processRunner.Received(count).RunWithCallbackAsync("dotnet",
+			ArgMatch.NotNull<string>(a => a.Contains("test")),
+			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>());
+
+	[TestMethod]
+	public async Task TestAsync_ExitCode7WithEveryProjectCompleted_AcceptsTheRunWithoutRetrying()
+	{
+		await CreateTestProjectAsync().ConfigureAwait(false);
+
+		// Exit code 7 after every project's results came back complete is the coverage collector
+		// dropping its pipe at teardown. A skipped test counts as not executed and does not change that.
+		TestRunWrites(7, ("A.Tests_net10.0_x64.trx", CompletedTrx), ("B.Tests_net10.0_x64.trx", CompletedTrx));
 
 		await _service.TestAsync(_tempDir).ConfigureAwait(false);
 
-		// Should have retried once (first attempt exited 7, retry exited 0).
-		await _processRunner.Received(2).RunWithCallbackAsync("dotnet",
-			ArgMatch.NotNull<string>(a => a.Contains("test")),
-			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+		await ReceivedTestRuns(1).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task TestAsync_ExitCode7WithACrashedTestHost_FailsNamingTheProjectWithoutRetrying()
+	{
+		await CreateTestProjectAsync().ConfigureAwait(false);
+
+		// One project's test host died part of the way through, so some of its tests never ran.
+		TestRunWrites(7, ("A.Tests_net10.0_x64.trx", CompletedTrx), ("B.Tests_net10.0_x64.trx", CrashedTrx));
+
+		InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => _service.TestAsync(_tempDir)).ConfigureAwait(false);
+
+		StringAssert.Contains(exception.Message, "test host");
+		StringAssert.Contains(exception.Message, "B.Tests_net10.0_x64");
+		Assert.IsFalse(exception.Message.Contains("A.Tests_net10.0_x64", StringComparison.Ordinal), "A.Tests completed.");
+		await ReceivedTestRuns(1).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task TestAsync_ExitCode7WithAFailedTest_Fails()
+	{
+		await CreateTestProjectAsync().ConfigureAwait(false);
+		TestRunWrites(7, ("A.Tests_net10.0_x64.trx", FailedTestTrx));
+
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => _service.TestAsync(_tempDir)).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task TestAsync_ExitCode7WithNoTestResults_Fails()
+	{
+		await CreateTestProjectAsync().ConfigureAwait(false);
+		TestRunWrites(7);
+
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => _service.TestAsync(_tempDir)).ConfigureAwait(false);
+
+		await ReceivedTestRuns(1).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task TestAsync_ExitCode7WithUnreadableTestResults_Fails()
+	{
+		await CreateTestProjectAsync().ConfigureAwait(false);
+		TestRunWrites(7, ("A.Tests_net10.0_x64.trx", "<TestRun"));
+
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => _service.TestAsync(_tempDir)).ConfigureAwait(false);
 	}
 
 	[TestMethod]
@@ -254,27 +356,6 @@ public class DotNetServiceTests
 			() => _service.TestAsync(_tempDir)).ConfigureAwait(false);
 
 		await _processRunner.Received(1).RunWithCallbackAsync("dotnet",
-			ArgMatch.NotNull<string>(a => a.Contains("test")),
-			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
-	}
-
-	[TestMethod]
-	public async Task TestAsync_CoverageFlakePersists_ThrowsAfterMaxAttempts()
-	{
-		string projDir = Path.Combine(_tempDir, "MyProject.Tests");
-		Directory.CreateDirectory(projDir);
-		await File.WriteAllTextAsync(Path.Combine(projDir, "MyProject.Tests.csproj"),
-			"<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>").ConfigureAwait(false);
-
-		// Exit code 7 on every attempt exhausts the retry budget and surfaces as a failure.
-		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
-			.Returns(7);
-
-		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
-			() => _service.TestAsync(_tempDir)).ConfigureAwait(false);
-
-		// Three attempts: the initial run plus two retries.
-		await _processRunner.Received(3).RunWithCallbackAsync("dotnet",
 			ArgMatch.NotNull<string>(a => a.Contains("test")),
 			Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
 	}
@@ -309,17 +390,28 @@ public class DotNetServiceTests
 	}
 
 	[TestMethod]
-	public async Task TestProjectAsync_RetriesTheCoverageCollectorFlake()
+	public async Task TestProjectAsync_AcceptsTheCoverageCollectorFlakeWhenTheProjectCompleted()
 	{
-		// Exit code 7 is the coverage collector dropping its instrumentation pipe during teardown,
-		// not a test failure. A genuine failure is exit code 2 and must not be retried.
+		// Exit code 7 with the project's results complete is the coverage collector dropping its
+		// instrumentation pipe during teardown, not a test failure, and the run is not repeated.
 		string project = Path.Combine(_tempDir, "Foo.Tests", "Foo.Tests.csproj");
-		_processRunner.RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>())
-			.Returns(7, 0);
+		TestRunWrites(7, ("Foo.Tests_net10.0_x64.trx", CompletedTrx));
 
 		await _service.TestProjectAsync(project, _tempDir, "Release", "coverage").ConfigureAwait(false);
 
-		await _processRunner.Received(2).RunWithCallbackAsync("dotnet", Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<Action<string>?>(), Arg.Any<Action<string>?>(), Arg.Any<CancellationToken>()).ConfigureAwait(false);
+		await ReceivedTestRuns(1).ConfigureAwait(false);
+	}
+
+	[TestMethod]
+	public async Task TestProjectAsync_FailsWhenItsTestHostCrashed()
+	{
+		string project = Path.Combine(_tempDir, "Foo.Tests", "Foo.Tests.csproj");
+		TestRunWrites(7, ("Foo.Tests_net10.0_x64.trx", CrashedTrx));
+
+		await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+			() => _service.TestProjectAsync(project, _tempDir, "Release", "coverage")).ConfigureAwait(false);
+
+		await ReceivedTestRuns(1).ConfigureAwait(false);
 	}
 
 	[TestMethod]
